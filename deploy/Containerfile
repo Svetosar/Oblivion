@@ -20,7 +20,17 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o
 # at /data inherits this ownership, so no :U flag and no chown are needed.
 RUN mkdir /out/data && chown 65532:65532 /out/data
 
+FROM docker.io/library/alpine:3.24@sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b AS base
+RUN apk add --no-cache ca-certificates tzdata \
+ && mkdir -p /out/etc \
+ && printf 'nonroot:x:65532:65532::/nonexistent:/sbin/nologin\n' > /out/etc/passwd \
+ && printf 'nonroot:x:65532:\n' > /out/etc/group
+
 FROM scratch
+COPY --from=base /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=base /usr/share/zoneinfo /usr/share/zoneinfo
+COPY --from=base /out/etc/passwd /etc/passwd
+COPY --from=base /out/etc/group /etc/group
 COPY --from=build /out/oblivion /oblivion
 COPY --from=build --chown=65532:65532 /out/data /data
 # Non-root, numeric uid so it works in scratch. Mount a named volume at /data.
