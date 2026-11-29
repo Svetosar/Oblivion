@@ -386,3 +386,34 @@ func TestRestoreRefusesATruncatedArchive(t *testing.T) {
 		t.Error("garbage was accepted")
 	}
 }
+
+func TestRestoreRefusesOversizedTrailingGzip(t *testing.T) {
+	dataDir, dbPath := liveData(t)
+	var raw bytes.Buffer
+	if err := Write(context.Background(), &raw, dataDir, dbPath); err != nil {
+		t.Fatal(err)
+	}
+	// Decompress the valid backup, append 2 MiB of zero bytes after tar EOF, and recompress.
+	zr, err := gzip.NewReader(&raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bomb bytes.Buffer
+	zw := gzip.NewWriter(&bomb)
+	_, _ = zw.Write(plain)
+	_, _ = zw.Write(make([]byte, 2<<20))
+	_ = zw.Close()
+
+	dir := t.TempDir()
+	if err := Restore(context.Background(), bytes.NewReader(bomb.Bytes()), dir, "site.db"); err == nil {
+		t.Fatal("oversized trailing gzip stream was accepted")
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 0 {
+		t.Errorf("left %d entries", len(left))
+	}
+}

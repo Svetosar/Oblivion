@@ -194,7 +194,10 @@ func (p *Plugin) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ik := ipKey(p.clientIP(r))
-	if d := p.ipLimit.check(ik); d > 0 {
+	if d, first := p.ipLimit.reserve(ik); d > 0 {
+		if first {
+			p.h.Log().Warn("setup blocked", "kind", "network", "client", p.clientIP(r), "retry_after", d.String())
+		}
 		tooMany(w, d)
 		return
 	}
@@ -204,6 +207,7 @@ func (p *Plugin) handleSetup(w http.ResponseWriter, r *http.Request) {
 	match := !expired && subtle.ConstantTimeCompare([]byte(in.Token), []byte(p.setupToken)) == 1
 	p.mu.Unlock()
 	if expired {
+		p.ipLimit.refund(ik)
 		if err := p.issueSetupToken(); err != nil {
 			p.internalErr(w, "issue setup token", err)
 			return
@@ -212,10 +216,10 @@ func (p *Plugin) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !match {
-		p.ipLimit.fail(ik)
 		writeErr(w, http.StatusUnauthorized, "invalid setup token")
 		return
 	}
+	p.ipLimit.refund(ik)
 	if !usernameRe.MatchString(in.Username) {
 		writeErr(w, http.StatusBadRequest, "username must be 3-32 characters: letters, digits, . _ -")
 		return

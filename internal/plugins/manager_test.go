@@ -322,3 +322,13 @@ func TestListAndSetEnabledEssentialProtection(t *testing.T) {
 		t.Fatalf("disabling sole identity provider: got %v, want ErrPluginEssential", err)
 	}
 }
+
+func TestReservedPluginIDs(t *testing.T) {
+	for _, id := range []string{"kernel", "admin", "api"} {
+		m := newMgr(t)
+		m.Register(&fake{mf: mf(id)})
+		if err := m.Start(context.Background()); err == nil {
+			t.Errorf("expected reserved plugin id %q to be rejected", id)
+		}
+	}
+}

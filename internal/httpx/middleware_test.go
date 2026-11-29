@@ -55,13 +55,16 @@ func TestBaselineSecurityHeaders(t *testing.T) {
 		}
 	}
 	csp := h.Get("Content-Security-Policy")
-	for _, must := range []string{"default-src 'self'", "frame-ancestors 'none'", "object-src 'none'"} {
+	for _, must := range []string{"default-src 'self'", "img-src 'self';", "frame-ancestors 'none'", "object-src 'none'"} {
 		if !strings.Contains(csp, must) {
 			t.Errorf("CSP %q lacks %q", csp, must)
 		}
 	}
-	if strings.Contains(csp, "unsafe-inline") || strings.Contains(csp, "unsafe-eval") {
-		t.Errorf("CSP %q must not allow inline or eval", csp)
+	if strings.Contains(csp, "unsafe-inline") || strings.Contains(csp, "unsafe-eval") || strings.Contains(csp, "data:") {
+		t.Errorf("CSP %q must not allow inline, eval, or data:", csp)
+	}
+	if pp := h.Get("Permissions-Policy"); strings.Contains(pp, "interest-cohort") || !strings.Contains(pp, "payment=()") {
+		t.Errorf("Permissions-Policy = %q", pp)
 	}
 }
 

@@ -18,7 +18,7 @@ License: AGPL-3.0-or-later (SPDX header in every Go file).
 - Web research: use `search_web` (and `curl`/`wget` when needed). No project secrets or personal data in search queries. Downloading dependencies and build tools (Go modules, npm packages, container images) is allowed without limits.
 - Server setup is handled by the user (no root, don't plan host root setup).
 - Check that the license of every new dependency (Go and npm) is AGPL-3.0-or-later compatible before adding it.
-- Git: small logical commits, every commit ends with `Co-Authored-By: Gemini <noreply@google.com>` ONLY. NEVER add a `Claude-Session:` trailer, Claude attribution, or any session URL. Never push unless asked. Keep `main` green on every commit (`make check`); work in feature branches.
+- Git: small logical commits, every commit ends with `Co-Authored-By:` naming the model that actually authored the commit (`Co-Authored-By: Gemini <noreply@google.com>` or `Co-Authored-By: Claude <noreply@anthropic.com>`) ONLY. NEVER add a `Claude-Session:` trailer or any session URL. Never push unless asked. Keep `main` green on every commit (`make check`); work in feature branches.
 - Never commit untracked local planning/lock files (`planv4.md`, `planv5.md`, `skills-lock.json`, `*.test`, `*.out`).
 - The name "oblivion" is a codename: keep it centralized (`internal/brand`), never bake it into cookie names, headers, or plugin-visible strings.
 - No CGO (`CGO_ENABLED=0`). Keep RAM low (`GOMEMLIMIT=256MiB`).

@@ -50,8 +50,9 @@ type PluginInfo struct {
 }
 
 var (
-	idRe   = regexp.MustCompile(`^[a-z][a-z0-9_]{1,31}$`)
-	nameRe = regexp.MustCompile(`^[a-z][a-z0-9_.]{1,63}$`) // service and hook names
+	idRe        = regexp.MustCompile(`^[a-z][a-z0-9_]{1,31}$`)
+	nameRe      = regexp.MustCompile(`^[a-z][a-z0-9_.]{1,63}$`) // service and hook names
+	reservedIDs = map[string]bool{"kernel": true, "admin": true, "api": true}
 )
 
 // Manager owns all plugins of one kernel instance.
@@ -137,6 +138,9 @@ func (m *Manager) Active() []string { return append([]string(nil), m.active...) 
 func validate(mf sdk.Manifest) error {
 	if !idRe.MatchString(mf.ID) {
 		return fmt.Errorf("invalid id %q", mf.ID)
+	}
+	if reservedIDs[mf.ID] {
+		return fmt.Errorf("plugin id %q is reserved", mf.ID)
 	}
 	if mf.APIVersion != sdk.APIVersion {
 		return fmt.Errorf("api version %d, kernel speaks %d", mf.APIVersion, sdk.APIVersion)

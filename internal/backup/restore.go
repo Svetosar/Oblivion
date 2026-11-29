@@ -119,9 +119,14 @@ func Restore(ctx context.Context, r io.Reader, dataDir, dbName string) (err erro
 		}
 	}
 	// Reading the stream to its end makes gzip verify its checksum: a truncated
-	// archive fails here even if the tar structure looked complete.
-	if _, err := io.Copy(io.Discard, zr); err != nil {
+	// archive fails here even if the tar structure looked complete. Bound the
+	// trailing read so a gzip bomb after tar EOF cannot spin CPU.
+	n, err := io.Copy(io.Discard, io.LimitReader(zr, 1<<20+1))
+	if err != nil {
 		return fmt.Errorf("restore: damaged archive: %w", err)
+	}
+	if n > 1<<20 {
+		return errors.New("restore: unexpected data after the archive")
 	}
 	if !seenDB {
 		return errors.New("restore: the archive has no database")
