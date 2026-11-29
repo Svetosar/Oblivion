@@ -34,6 +34,7 @@ Day-to-day commands:
 | `oblivionctl user reset-password LOGIN` | lost password; works while the server runs |
 | `oblivionctl user disable LOGIN` / `enable LOGIN` | the last active administrator cannot be disabled |
 | `oblivionctl plugin list` / `enable ID` / `disable ID` | list or toggle plugins (takes effect after restart; essential plugins cannot be disabled) |
+| `oblivionctl admin-path [--rotate]` | print or rotate the secret admin URL (`--rotate` takes effect after restart) |
 | `oblivionctl config show` / `set KEY=VALUE` | `SECURE_COOKIE`, `TRUSTED_PROXIES`, `LOG_LEVEL`; restarts and checks health |
 | `oblivionctl backup [FILE]` | consistent snapshot (SQLite `VACUUM INTO` plus media) as `.tar.gz` |
 | `oblivionctl restore FILE [--replace]` | restore into an empty volume; `--replace` saves the current data first |
@@ -54,7 +55,7 @@ podman run -d --name oblivion --restart unless-stopped \
 podman logs oblivion      # prints a one-time setup token (valid one hour) while no user exists
 ```
 
-Open `https://your-site/admin/` and create the first administrator with that token.
+Open the secret admin URL printed by `podman run --rm -v oblivion-data:/data localhost/oblivion:dev admin-path` (standard `/admin/` returns 404) and create the first administrator with that token.
 Accounts and backups are then managed with the helper, or by one-shot containers of the same image:
 `podman run --rm -i -v oblivion-data:/data IMAGE user list` (the password is read from standard input only).
 
@@ -80,6 +81,19 @@ Accounts and backups are then managed with the helper, or by one-shot containers
 `TRUSTED_PROXIES` matters: without it every visitor behind your proxy has the proxy's address, so the sign-in
 throttle treats all visitors as one client. The server logs a warning when it sees `X-Forwarded-For` from a peer it does not trust.
 Set it to the address your proxy connects from. If you are not sure which one it is, look at the `client` value in the warning above; I have not verified which address a proxy on the same host presents to a rootless Podman container.
+
+## 512 MB host profile
+
+The default `oblivionctl` limit is `--memory 512m` (intended for a 1 GB host). On a 512 MB VPS, cap the container below host RAM so the OS and container runtime have headroom:
+
+```sh
+--memory=384m --cpus=1 -e GOMEMLIMIT=200MiB
+```
+
+Measured on `localhost/oblivion:dev` (`--read-only --cap-drop=ALL --security-opt no-new-privileges --memory=384m --cpus=1 -e GOMEMLIMIT=200MiB`):
+- 24 MP JPEG upload + 480/960/1600 variant generation: **3.05 s**
+- 32 concurrent clients over 3 s (`/`, `/rubric/gorod`, 404): **3208 ok, 0 errors**
+- Peak RSS (`VmHWM`): **99,724 kB (~97.4 MiB)**, `OOMKilled: false`
 
 ## Backup, restore, update
 

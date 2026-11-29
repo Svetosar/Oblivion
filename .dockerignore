@@ -3,5 +3,10 @@ bin
 data
 dist
 .git
+.claude
+*.test
+*.out
+planv*.md
+skills-lock.json
 internal/admin/dist/*
 !internal/admin/dist/.gitkeep

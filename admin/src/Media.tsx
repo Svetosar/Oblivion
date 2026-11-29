@@ -40,17 +40,20 @@ export function MediaPage({ me }: { me: Me }) {
     if (!files?.length) return;
     setBusy(true);
     setErr("");
+    const list = Array.from(files);
     let done = 0;
-    for (const f of Array.from(files)) {
+    const errs: string[] = [];
+    for (const f of list) {
       const fd = new FormData();
       fd.append("file", f);
       try {
         await api("POST", "/media/items", fd);
         done++;
       } catch (e) {
-        setErr(`${f.name}: ${errMsg(e)}`);
+        errs.push(`${f.name}: ${errMsg(e)}`);
       }
     }
+    if (errs.length) setErr(`Загружено ${done} из ${list.length}:\n${errs.join("\n")}`);
     if (done) toast({ kind: "success", text: `Загружено файлов: ${done}. Данные о съёмке удалены.` });
     setBusy(false);
     load();
@@ -84,9 +87,9 @@ export function MediaPage({ me }: { me: Me }) {
           <input type="file" multiple accept="image/jpeg,image/png,image/gif,image/webp" disabled={busy} onChange={(e) => { void upload(e.target.files); e.target.value = ""; }} />
         </label>
       </div>
-      <p className="muted" style={{ margin: 0 }}>JPEG, PNG, GIF или WebP, до 10 МБ каждая. Данные о съёмке (EXIF, в том числе место) удаляются при загрузке.</p>
+      <p className="muted" style={{ margin: 0 }}>JPEG, PNG, GIF или WebP, до 10 МБ и 24 мегапикселей каждая. Данные о съёмке (EXIF, в том числе место) удаляются при загрузке.</p>
       {err && (
-        <div className="err-box" role="alert">
+        <div className="err-box" role="alert" style={{ whiteSpace: "pre-line" }}>
           {err}
         </div>
       )}

@@ -3,7 +3,7 @@ import react from "@vitejs/plugin-react";
 
 // The built admin is embedded into the Go binary from ../internal/admin/dist.
 export default defineConfig({
-  base: "/admin/",
+  base: "./",
   plugins: [react()],
   build: {
     outDir: "../internal/admin/dist",
