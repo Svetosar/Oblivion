@@ -259,3 +259,66 @@ func TestPrincipalCan(t *testing.T) {
 		t.Error("b not granted")
 	}
 }
+
+func TestListAndSetEnabledEssentialProtection(t *testing.T) {
+	d, err := db.Open(context.Background(), filepath.Join(t.TempDir(), "p.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	authMF := mf("auth", sdk.CapIdentity)
+	authMF.Provides = []string{sdk.ServiceIdentity}
+	mediaMF := mf("media", sdk.CapHTTPAPI)
+
+	m := New(log, d, "auth")
+	m.Register(&fake{mf: authMF, init: func(_ context.Context, h sdk.Host) error {
+		return h.Provide(sdk.ServiceIdentity, fakeIdentity{})
+	}})
+	m.Register(&fake{mf: mediaMF})
+	if err := m.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := m.List(context.Background())
+	if err != nil || len(list) != 2 {
+		t.Fatalf("List = %v err=%v", list, err)
+	}
+	// Essential auth cannot be disabled (409 / ErrPluginEssential).
+	if _, err := m.SetEnabled(context.Background(), "auth", false); !errors.Is(err, ErrPluginEssential) {
+		t.Fatalf("disabling auth: got %v, want ErrPluginEssential", err)
+	}
+	// Unknown plugin returns ErrPluginNotFound.
+	if _, err := m.SetEnabled(context.Background(), "nope", false); !errors.Is(err, ErrPluginNotFound) {
+		t.Fatalf("disabling unknown: got %v, want ErrPluginNotFound", err)
+	}
+	// Disabling media persists across restart.
+	info, err := m.SetEnabled(context.Background(), "media", false)
+	if err != nil || info.Enabled || !info.Active {
+		t.Fatalf("SetEnabled(media, false) = %+v err=%v", info, err)
+	}
+
+	m2 := New(log, d, "auth")
+	m2.Register(&fake{mf: authMF, init: func(_ context.Context, h sdk.Host) error {
+		return h.Provide(sdk.ServiceIdentity, fakeIdentity{})
+	}})
+	m2.Register(&fake{mf: mediaMF})
+	if err := m2.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(m2.Active(), []string{"auth"}) {
+		t.Fatalf("after restart active = %v, want [auth]", m2.Active())
+	}
+
+	// Even without explicit essential list, the sole ServiceIdentity provider cannot be disabled
+	// and Start fails closed if identity is missing.
+	m3 := New(log, d)
+	m3.Register(&fake{mf: authMF}) // does not call h.Provide(ServiceIdentity, ...)
+	if err := m3.Start(context.Background()); err == nil {
+		t.Fatal("expected Start to fail closed when ServiceIdentity is not provided")
+	}
+	if _, err := m3.SetEnabled(context.Background(), "auth", false); !errors.Is(err, ErrPluginEssential) {
+		t.Fatalf("disabling sole identity provider: got %v, want ErrPluginEssential", err)
+	}
+}

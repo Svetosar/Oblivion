@@ -703,3 +703,21 @@ func TestUpdateStopsWhenTheBackupFails(t *testing.T) {
 		t.Errorf("the image changed: %q", h.out)
 	}
 }
+
+func TestPluginCommandUsesOneShotAndValidatesID(t *testing.T) {
+	h := newHarness(t)
+	h.install(t)
+
+	if err := h.do("plugin", "disable", "BAD-ID"); err == nil {
+		t.Fatal("expected invalid plugin id to fail")
+	}
+	if err := h.do("plugin", "list"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.do("plugin", "disable", "media"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.eng.find("plugin", "list")) != 1 || len(h.eng.find("plugin", "disable", "media")) != 1 {
+		t.Errorf("expected one-shot plugin calls, got %v", h.eng.calls)
+	}
+}

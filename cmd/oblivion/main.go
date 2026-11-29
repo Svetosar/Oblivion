@@ -47,6 +47,8 @@ func run() error {
 			return runBackup(cfg, os.Args[2:])
 		case "user":
 			return runUser(cfg, os.Args[2:])
+		case "plugin":
+			return runPlugin(cfg, os.Args[2:])
 		case "restore":
 			return runRestore(cfg, os.Args[2:])
 		default:

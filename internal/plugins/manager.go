@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -28,6 +29,25 @@ import (
 	"oblivion/internal/httpx"
 	"oblivion/sdk"
 )
+
+var (
+	ErrPluginNotFound  = errors.New("plugin not found")
+	ErrPluginEssential = errors.New("essential plugin cannot be disabled")
+)
+
+// PluginInfo describes a compiled-in plugin and its persisted/runtime state.
+type PluginInfo struct {
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Version      string   `json:"version"`
+	Description  string   `json:"description"`
+	Capabilities []string `json:"capabilities"`
+	Provides     []string `json:"provides,omitempty"`
+	Requires     []string `json:"requires,omitempty"`
+	Enabled      bool     `json:"enabled"`
+	Active       bool     `json:"active"`
+	Essential    bool     `json:"essential"`
+}
 
 var (
 	idRe   = regexp.MustCompile(`^[a-z][a-z0-9_]{1,31}$`)
@@ -201,7 +221,15 @@ func (m *Manager) Start(ctx context.Context) error {
 	if s, ok := m.services[sdk.ServiceIdentity].(sdk.Identity); ok {
 		m.identity = s
 	}
+	hasID := m.identity != nil
 	m.mu.Unlock()
+	if !hasID {
+		for _, p := range m.registered {
+			if slices.Contains(p.Manifest().Provides, sdk.ServiceIdentity) {
+				return errors.New("no active plugin provides identity service")
+			}
+		}
+	}
 	m.log.Info("plugins started", "active", m.active)
 	return nil
 }
@@ -399,4 +427,139 @@ func (m *Manager) IdentityMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(sdk.WithPrincipal(r.Context(), p)))
 	})
+}
+
+func (m *Manager) loadEnabledMap(ctx context.Context) (map[string]bool, error) {
+	rows, err := m.db.QueryContext(ctx, `SELECT id, enabled FROM plugins`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		var en int
+		if err := rows.Scan(&id, &en); err != nil {
+			return nil, err
+		}
+		out[id] = en == 1
+	}
+	return out, rows.Err()
+}
+
+// List returns all compiled-in plugins with their enabled, active, and essential status.
+func (m *Manager) List(ctx context.Context) ([]PluginInfo, error) {
+	enabledMap, err := m.loadEnabledMap(ctx)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	activeSet := make(map[string]bool, len(m.active))
+	for _, id := range m.active {
+		activeSet[id] = true
+	}
+	m.mu.RUnlock()
+
+	idProviders := 0
+	for _, p := range m.registered {
+		mf := p.Manifest()
+		en, ok := enabledMap[mf.ID]
+		if !ok {
+			en = true
+		}
+		if en && slices.Contains(mf.Provides, sdk.ServiceIdentity) {
+			idProviders++
+		}
+	}
+
+	out := make([]PluginInfo, 0, len(m.registered))
+	for _, p := range m.registered {
+		mf := p.Manifest()
+		en, ok := enabledMap[mf.ID]
+		if !ok {
+			en = true
+		}
+		caps := make([]string, len(mf.Capabilities))
+		for i, c := range mf.Capabilities {
+			caps[i] = string(c)
+		}
+		ess := m.essential[mf.ID] || (slices.Contains(mf.Provides, sdk.ServiceIdentity) && idProviders <= 1)
+		out = append(out, PluginInfo{
+			ID:           mf.ID,
+			Name:         mf.Name,
+			Version:      mf.Version,
+			Description:  mf.Description,
+			Capabilities: caps,
+			Provides:     append([]string(nil), mf.Provides...),
+			Requires:     append([]string(nil), mf.Requires...),
+			Enabled:      en,
+			Active:       activeSet[mf.ID],
+			Essential:    ess,
+		})
+	}
+	slices.SortFunc(out, func(a, b PluginInfo) int { return strings.Compare(a.ID, b.ID) })
+	return out, nil
+}
+
+// SetEnabled persists whether plugin id should start on next server boot.
+// Disabling an essential plugin or the last identity provider returns ErrPluginEssential.
+func (m *Manager) SetEnabled(ctx context.Context, id string, enable bool) (PluginInfo, error) {
+	var target sdk.Plugin
+	for _, p := range m.registered {
+		if p.Manifest().ID == id {
+			target = p
+			break
+		}
+	}
+	if target == nil {
+		return PluginInfo{}, ErrPluginNotFound
+	}
+	mf := target.Manifest()
+	if !enable {
+		if m.essential[id] {
+			return PluginInfo{}, ErrPluginEssential
+		}
+		if slices.Contains(mf.Provides, sdk.ServiceIdentity) {
+			enabledMap, err := m.loadEnabledMap(ctx)
+			if err != nil {
+				return PluginInfo{}, err
+			}
+			other := false
+			for _, p := range m.registered {
+				omf := p.Manifest()
+				if omf.ID == id || !slices.Contains(omf.Provides, sdk.ServiceIdentity) {
+					continue
+				}
+				en, ok := enabledMap[omf.ID]
+				if !ok || en {
+					other = true
+					break
+				}
+			}
+			if !other {
+				return PluginInfo{}, ErrPluginEssential
+			}
+		}
+	}
+	caps, _ := json.Marshal(mf.Capabilities)
+	val := 0
+	if enable {
+		val = 1
+	}
+	if _, err := m.db.ExecContext(ctx,
+		`INSERT INTO plugins(id, enabled, granted_caps) VALUES (?, ?, ?)
+		 ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, granted_caps = excluded.granted_caps`,
+		id, val, string(caps)); err != nil {
+		return PluginInfo{}, err
+	}
+	list, err := m.List(ctx)
+	if err != nil {
+		return PluginInfo{}, err
+	}
+	for _, info := range list {
+		if info.ID == id {
+			return info, nil
+		}
+	}
+	return PluginInfo{}, ErrPluginNotFound
 }

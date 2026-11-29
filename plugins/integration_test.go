@@ -304,3 +304,130 @@ func TestWholeSystem(t *testing.T) {
 	resp, b = do("GET", "/api/v1/content/items", nil, "", nil)
 	expect(resp, b, 401)
 }
+
+func TestKernelPluginEndpointsAndDisabledContent(t *testing.T) {
+	logs := &syncBuf{}
+	log := slog.New(slog.NewTextHandler(logs, nil))
+	d, err := db.Open(context.Background(), filepath.Join(t.TempDir(), "k.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	cfg := config.Config{SecureCookie: false, MaxBodyBytes: 1 << 20, DataDir: t.TempDir()}
+
+	boot := func() (*iplugins.Manager, *httptest.Server) {
+		mgr := iplugins.New(log, d, officialplugins.EssentialIDs...)
+		mgr.SetDataDir(cfg.DataDir)
+		mgr.SetRuntime(sdk.Runtime{SecureCookies: false, ClientIP: httpx.ClientIPFunc(nil)})
+		for _, p := range officialplugins.All() {
+			mgr.Register(p)
+		}
+		if err := mgr.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return mgr, httptest.NewServer(server.New(cfg, log, d, mgr).Handler)
+	}
+	mgr, ts := boot()
+	defer mgr.Close(context.Background())
+	defer ts.Close()
+
+	jar, _ := cookiejar.New(nil)
+	c := &http.Client{Jar: jar, Transport: &http.Transport{DisableCompression: true}}
+	var csrf string
+	do := func(method, path string, body any) (int, []byte) {
+		t.Helper()
+		var r io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			r = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequest(method, ts.URL+path, r)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if csrf != "" && method != "GET" {
+			req.Header.Set("X-CSRF-Token", csrf)
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, b
+	}
+
+	// Unauthenticated kernel endpoints fail closed.
+	if st, _ := do("GET", "/api/v1/kernel/active", nil); st != 401 {
+		t.Fatalf("unauth active = %d, want 401", st)
+	}
+	if st, _ := do("GET", "/api/v1/kernel/plugins", nil); st != 401 {
+		t.Fatalf("unauth plugins = %d, want 401", st)
+	}
+
+	// Setup admin, then create an author and test RBAC.
+	m := regexp.MustCompile(`setup_token=(\S+)`).FindStringSubmatch(logs.String())
+	if m == nil {
+		t.Fatalf("no setup token")
+	}
+	st, b := do("POST", "/api/v1/auth/setup", map[string]string{"token": m[1], "username": "admin", "password": "a very long password"})
+	if st != 201 {
+		t.Fatalf("setup = %d: %s", st, b)
+	}
+	var sess struct{ CSRF string }
+	_ = json.Unmarshal(b, &sess)
+	csrf = sess.CSRF
+
+	st, b = do("POST", "/api/v1/auth/users", map[string]string{"username": "writer", "password": "a very long password", "role": "author"})
+	if st != 201 {
+		t.Fatalf("create author = %d: %s", st, b)
+	}
+
+	// Admin can inspect plugins, cannot disable auth (409), gets 404 on unknown.
+	if st, _ = do("GET", "/api/v1/kernel/plugins", nil); st != 200 {
+		t.Fatalf("admin plugins = %d, want 200", st)
+	}
+	if st, _ = do("PUT", "/api/v1/kernel/plugins/auth", map[string]bool{"enabled": false}); st != 409 {
+		t.Fatalf("disable auth = %d, want 409", st)
+	}
+	if st, _ = do("PUT", "/api/v1/kernel/plugins/nope", map[string]bool{"enabled": false}); st != 404 {
+		t.Fatalf("disable unknown = %d, want 404", st)
+	}
+	// Disable content plugin; takes effect after restart.
+	if st, b = do("PUT", "/api/v1/kernel/plugins/content", map[string]bool{"enabled": false}); st != 200 {
+		t.Fatalf("disable content = %d: %s", st, b)
+	}
+
+	// Author gets 200 on /kernel/active, 403 on /kernel/plugins and PUT.
+	_, _ = do("POST", "/api/v1/auth/logout", nil)
+	csrf = ""
+	st, b = do("POST", "/api/v1/auth/login", map[string]string{"username": "writer", "password": "a very long password"})
+	if st != 200 {
+		t.Fatalf("author login = %d: %s", st, b)
+	}
+	_ = json.Unmarshal(b, &sess)
+	csrf = sess.CSRF
+	if st, _ = do("GET", "/api/v1/kernel/active", nil); st != 200 {
+		t.Fatalf("author active = %d, want 200", st)
+	}
+	if st, _ = do("GET", "/api/v1/kernel/plugins", nil); st != 403 {
+		t.Fatalf("author plugins = %d, want 403", st)
+	}
+	if st, _ = do("PUT", "/api/v1/kernel/plugins/media", map[string]bool{"enabled": false}); st != 403 {
+		t.Fatalf("author toggle = %d, want 403", st)
+	}
+
+	// Restart server: content must be inactive, / returns 404 (not 500).
+	ts.Close()
+	mgr.Close(context.Background())
+	mgr2, ts2 := boot()
+	defer mgr2.Close(context.Background())
+	defer ts2.Close()
+	ts = ts2
+	if st, b = do("GET", "/api/v1/kernel/active", nil); st != 200 || strings.Contains(string(b), `"content"`) {
+		t.Fatalf("after restart active = %d %s, want no content", st, b)
+	}
+	if st, _ = do("GET", "/", nil); st != 404 {
+		t.Fatalf("GET / with content disabled = %d, want 404", st)
+	}
+}

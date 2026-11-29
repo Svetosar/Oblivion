@@ -255,7 +255,7 @@ func (a *app) readPassword(login string, fromStdin bool) (string, error) {
 
 func (a *app) dispatch(ctx context.Context, args []string) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintf(a.out, usage, ctlName, ctlName, ctlName, ctlName, ctlName, ctlName, ctlName, ctlName, ctlName, ctlName)
+		fmt.Fprintf(a.out, usage, ctlName)
 		return nil
 	}
 	cmd, rest := args[0], args[1:]
@@ -264,6 +264,8 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		return a.install(ctx, rest)
 	case "user":
 		return a.user(ctx, rest)
+	case "plugin":
+		return a.plugin(ctx, rest)
 	case "backup":
 		return a.backup(ctx, rest)
 	case "restore":
@@ -281,16 +283,18 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 }
 
 const usage = `usage:
-  %s install [--image REF] [--port N] [--engine podman|docker] [--admin LOGIN] [--proxy IPS] [--insecure-http] [--password-stdin]
-  %s user list
-  %s user create LOGIN admin|editor|author [--password-stdin]
-  %s user reset-password LOGIN [--password-stdin]
-  %s user disable LOGIN | enable LOGIN
-  %s backup [FILE]
-  %s restore FILE [--replace]            (--replace: overwrite existing data; it is saved first)
-  %s update [--image REF]                (backs up first; restores the old container if the new one does not start)
-  %s config show | set KEY=VALUE...      keys: SECURE_COOKIE, TRUSTED_PROXIES, LOG_LEVEL
-  %s status | logs [--tail N] [-f]
+  %[1]s install [--image REF] [--port N] [--engine podman|docker] [--admin LOGIN] [--proxy IPS] [--insecure-http] [--password-stdin]
+  %[1]s user list
+  %[1]s user create LOGIN admin|editor|author [--password-stdin]
+  %[1]s user reset-password LOGIN [--password-stdin]
+  %[1]s user disable LOGIN | enable LOGIN
+  %[1]s plugin list
+  %[1]s plugin enable ID | disable ID
+  %[1]s backup [FILE]
+  %[1]s restore FILE [--replace]            (--replace: overwrite existing data; it is saved first)
+  %[1]s update [--image REF]                (backs up first; restores the old container if the new one does not start)
+  %[1]s config show | set KEY=VALUE...      keys: SECURE_COOKIE, TRUSTED_PROXIES, LOG_LEVEL
+  %[1]s status | logs [--tail N] [-f]
 `
 
 func (a *app) detectEngine(want string) (string, error) {
@@ -451,6 +455,28 @@ func (a *app) user(ctx context.Context, args []string) error {
 		fmt.Fprintln(a.errw, "Note: repeated failed sign-ins slow a login down for a few minutes; that clears by itself.")
 	}
 	return nil
+}
+
+var pluginIDRe = regexp.MustCompile(`^[a-z][a-z0-9_]{1,31}$`)
+
+func (a *app) plugin(ctx context.Context, args []string) error {
+	st, err := a.loadState()
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		return errors.New("usage: plugin list | enable ID | disable ID")
+	}
+	sub, rest := args[0], args[1:]
+	need := map[string]int{"list": 0, "enable": 1, "disable": 1}
+	n, ok := need[sub]
+	if !ok || len(rest) != n {
+		return errors.New("usage: plugin list | enable ID | disable ID")
+	}
+	if n > 0 && !pluginIDRe.MatchString(rest[0]) {
+		return fmt.Errorf("%q is not a valid plugin id", rest[0])
+	}
+	return a.oneShot(ctx, st, nil, a.out, append([]string{"plugin", sub}, rest...)...)
 }
 
 func (a *app) backup(ctx context.Context, args []string) error {

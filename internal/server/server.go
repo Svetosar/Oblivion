@@ -38,6 +38,7 @@ func New(cfg config.Config, log *slog.Logger, d *sql.DB, mgr *plugins.Manager) *
 	adminUI := admin.Handler()
 	mux.Handle("GET /admin", http.RedirectHandler("/admin/", http.StatusMovedPermanently))
 	mux.Handle("GET /admin/", adminUI)
+	mgr.RegisterKernelAPI(mux)
 	mux.Handle("/api/", mgr.APIHandler())
 	mux.Handle("/", mgr.PublicHandler())
 
