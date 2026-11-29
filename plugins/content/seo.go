@@ -341,8 +341,10 @@ func (p *Plugin) buildFeed(ctx context.Context, st settings, title, link, selfUR
 	return append([]byte(xml.Header), out...), err
 }
 
-// docCache keeps rendered sitemap/feed documents. Any write to content or
-// settings bumps Plugin.version, which invalidates everything at once.
+// docCache keeps rendered sitemap/feed/front-page documents. Any write to content
+// or settings bumps Plugin.version, which invalidates everything at once.
+const maxCachedDocs = 128
+
 type docCache struct {
 	mu  sync.Mutex
 	ver int64
@@ -363,13 +365,46 @@ func (p *Plugin) cachedDoc(key string, build func() ([]byte, error)) ([]byte, er
 	}
 	p.docs.mu.Lock()
 	if v >= p.docs.ver {
-		if v > p.docs.ver || p.docs.m == nil {
+		if v > p.docs.ver || p.docs.m == nil || len(p.docs.m) >= maxCachedDocs {
 			p.docs.ver, p.docs.m = v, map[string][]byte{}
 		}
 		p.docs.m[key] = b
 	}
 	p.docs.mu.Unlock()
 	return b, nil
+}
+
+type cachedPage struct {
+	byline string
+	html   []byte
+}
+
+type pageCache struct {
+	mu  sync.Mutex
+	ver int64
+	m   map[string]cachedPage
+}
+
+func (c *pageCache) get(ver int64, key string) (cachedPage, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ver != ver || c.m == nil {
+		return cachedPage{}, false
+	}
+	cp, ok := c.m[key]
+	return cp, ok
+}
+
+func (c *pageCache) set(ver int64, key string, cp cachedPage) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ver < c.ver {
+		return
+	}
+	if ver > c.ver || c.m == nil || len(c.m) >= maxCachedDocs {
+		c.ver, c.m = ver, map[string]cachedPage{}
+	}
+	c.m[key] = cp
 }
 
 // ---- conditional responses --------------------------------------------------

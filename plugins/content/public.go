@@ -766,6 +766,24 @@ func (p *Plugin) handleRubric(w http.ResponseWriter, r *http.Request) {
 
 func (p *Plugin) showPublished(w http.ResponseWriter, r *http.Request, kind, slug string) {
 	ctx := r.Context()
+	st, ui := p.settings(ctx), pickLang(r)
+	loc := st.location()
+	v := p.version.Load()
+	key := kind + ":" + slug + ":" + ui.Lang + ":" + isoDay(p.now().Unix(), loc)
+
+	if cp, ok := p.pages.get(v, key); ok {
+		hit := true
+		if cp.byline != "" {
+			taken, err := p.acc.NameTaken(ctx, cp.byline)
+			hit = err == nil && !taken
+		}
+		if hit {
+			w.Header().Add("Vary", "Accept-Language")
+			serveBytes(w, r, "text/html; charset=utf-8", cp.html, "")
+			return
+		}
+	}
+
 	var lead, og string
 	it, err := scanItem(p.db.QueryRowContext(ctx,
 		`SELECT `+itemCols+`, lead, og_image FROM content_items WHERE kind = ? AND slug = ? AND status = 'published'`, kind, slug), &lead, &og)
@@ -777,8 +795,6 @@ func (p *Plugin) showPublished(w http.ResponseWriter, r *http.Request, kind, slu
 		p.internalErr(w, "load item", err)
 		return
 	}
-	st, ui := p.settings(ctx), pickLang(r)
-	loc := st.location()
 	body := p.finalHTML(ctx, it.BodyHTML)
 	path, ogType := "/"+it.Slug, "website"
 	desc := excerpt(lead, 160)
@@ -834,12 +850,23 @@ func (p *Plugin) showPublished(w http.ResponseWriter, r *http.Request, kind, slu
 	if itemRubric != nil {
 		curRubric = itemRubric.Slug
 	}
-	p.render(w, r, http.StatusOK, tplSingle, pageData{
+	byline, bylineOK := p.publicBylineChecked(ctx, &it)
+	d := pageData{
 		PageTitle: it.Title, Description: desc, Path: path, OGType: ogType, OGImage: og, PreloadImage: preload,
 		Item: &it, ItemRubric: itemRubric, CurrentRubric: curRubric, CoverHTML: coverHTML,
-		Byline: p.publicByline(r, &it), Body: template.HTML(body), ReadMin: readMin,
+		Byline: byline, Body: template.HTML(body), ReadMin: readMin,
 		PublishedISO: pubISO, PublishedText: pubText, Related: related,
-	})
+	}
+	out, err := p.buildPageHTML(ctx, st, ui, http.StatusOK, tplSingle, d)
+	if err != nil {
+		p.internalErr(w, "render page", err)
+		return
+	}
+	if bylineOK {
+		p.pages.set(v, key, cachedPage{byline: byline, html: out})
+	}
+	w.Header().Add("Vary", "Accept-Language")
+	serveBytes(w, r, "text/html; charset=utf-8", out, "")
 }
 
 func (p *Plugin) handlePost(w http.ResponseWriter, r *http.Request) {

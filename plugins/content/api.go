@@ -3,6 +3,7 @@
 package content
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -336,17 +337,26 @@ func (p *Plugin) checkByline(w http.ResponseWriter, r *http.Request, byline stri
 	return true
 }
 
-// publicByline is the nickname to publish with item, or "". Posts only, and only
-// while it still differs from every login: an account created after the article
-// was written must not turn the nickname into a login. Any doubt hides it.
-func (p *Plugin) publicByline(r *http.Request, it *itemView) string {
+// publicBylineChecked returns the nickname to publish and whether the account
+// lookup succeeded without error. Transient lookup errors hide the byline
+// without permitting callers to cache the error state.
+func (p *Plugin) publicBylineChecked(ctx context.Context, it *itemView) (string, bool) {
 	if it.Kind != "post" || it.Byline == "" {
-		return ""
+		return "", true
 	}
-	if taken, err := p.acc.NameTaken(r.Context(), it.Byline); err != nil || taken {
-		return ""
+	taken, err := p.acc.NameTaken(ctx, it.Byline)
+	if err != nil {
+		return "", false
 	}
-	return it.Byline
+	if taken {
+		return "", true
+	}
+	return it.Byline, true
+}
+
+func (p *Plugin) publicByline(r *http.Request, it *itemView) string {
+	b, _ := p.publicBylineChecked(r.Context(), it)
+	return b
 }
 
 func reservedSlug(kind, slug string) bool { return kind == "page" && reservedPageSlugs[slug] }

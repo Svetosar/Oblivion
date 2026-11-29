@@ -37,6 +37,7 @@ type Plugin struct {
 	acc     sdk.Accounts // answers whether a nickname is a login; required
 	version atomic.Int64 // bumped by every write that can change a public document
 	docs    docCache
+	pages   pageCache
 }
 
 func New() *Plugin { return &Plugin{now: time.Now} }
