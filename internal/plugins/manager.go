@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 
+	"oblivion/internal/brand"
 	"oblivion/internal/db"
 	"oblivion/internal/httpx"
 	"oblivion/sdk"
@@ -61,7 +62,7 @@ func New(log *slog.Logger, d *sql.DB, essential ...string) *Manager {
 		log: log, db: d, bus: newHookBus(log),
 		apiMux: http.NewServeMux(), publicMux: http.NewServeMux(),
 		essential: map[string]bool{}, services: map[string]any{}, bodyLimits: map[string]int64{},
-		runtime: sdk.Runtime{ClientIP: httpx.ClientIPFunc(nil)},
+		runtime: sdk.Runtime{BrandName: brand.Name, ClientIP: httpx.ClientIPFunc(nil)},
 	}
 	for _, e := range essential {
 		m.essential[e] = true
@@ -89,7 +90,12 @@ func (m *Manager) BodyLimit(path string, def int64) int64 {
 }
 
 // SetRuntime sets the instance information exposed to plugins. Call before Start.
-func (m *Manager) SetRuntime(rt sdk.Runtime) { m.runtime = rt }
+func (m *Manager) SetRuntime(rt sdk.Runtime) {
+	if rt.BrandName == "" {
+		rt.BrandName = brand.Name
+	}
+	m.runtime = rt
+}
 
 // Register adds a compiled-in plugin. Call before Start.
 func (m *Manager) Register(p sdk.Plugin) { m.registered = append(m.registered, p) }

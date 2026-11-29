@@ -73,7 +73,7 @@ func run() error {
 
 	mgr := plugins.New(log, d, officialplugins.EssentialIDs...)
 	mgr.SetDataDir(cfg.DataDir)
-	mgr.SetRuntime(sdk.Runtime{SecureCookies: cfg.SecureCookie, ClientIP: httpx.ClientIPFunc(cfg.TrustedProxies)})
+	mgr.SetRuntime(sdk.Runtime{BrandName: brand.Name, SecureCookies: cfg.SecureCookie, ClientIP: httpx.ClientIPFunc(cfg.TrustedProxies)})
 	for _, p := range officialplugins.All() {
 		mgr.Register(p)
 	}

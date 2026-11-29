@@ -316,7 +316,7 @@ func TestSlugRules(t *testing.T) {
 	want(t, e.do(editor, "POST", "/api/v1/content/items", map[string]any{"kind": "page", "title": "T", "body_md": "x", "status": "draft", "slug": "same"}), 201)
 
 	// Pages can never shadow system routes.
-	for _, s := range []string{"api", "admin", "healthz", "posts", "theme"} {
+	for _, s := range []string{"api", "admin", "healthz", "posts", "rubric", "theme"} {
 		want(t, e.do(editor, "POST", "/api/v1/content/items", map[string]any{"kind": "page", "title": "T", "body_md": "x", "status": "draft", "slug": s}), 400)
 	}
 	// Auto slugs avoid reserved names and collisions.
@@ -740,10 +740,14 @@ func TestTrailingSlashRedirects(t *testing.T) {
 
 func TestSettingsAPI(t *testing.T) {
 	e := newEnv(t)
+	// Default timezone is Europe/Moscow even before settings are saved.
+	if w := e.do(alice, "GET", "/api/v1/content/settings", nil); w.Code != 200 || !strings.Contains(w.Body.String(), `"timezone":"Europe/Moscow"`) {
+		t.Fatalf("default settings: %d %s", w.Code, w.Body.String())
+	}
 	put := func(user string, body map[string]any) *httptest.ResponseRecorder {
 		return e.do(user, "PUT", "/api/v1/content/settings", body)
 	}
-	good := map[string]any{"site_title": "T", "site_description": "D", "base_url": "https://example.com", "content_lang": "ru"}
+	good := map[string]any{"site_title": "T", "site_description": "D", "base_url": "https://example.com", "content_lang": "ru", "timezone": "Asia/Vladivostok"}
 	want(t, put("", good), 401)
 	want(t, put(editor, good), 403) // only administrators change site-wide settings
 	want(t, put(alice, good), 403)
@@ -752,30 +756,37 @@ func TestSettingsAPI(t *testing.T) {
 	want(t, e.do("", "GET", "/api/v1/content/settings", nil), 401)
 
 	for name, bad := range map[string]map[string]any{
-		"path in url":   {"base_url": "https://example.com/blog"},
-		"no scheme":     {"base_url": "example.com"},
-		"js scheme":     {"base_url": "javascript:alert(1)"},
-		"credentials":   {"base_url": "https://u:p@example.com"},
-		"query":         {"base_url": "https://example.com?x=1"},
-		"long title":    {"site_title": strings.Repeat("я", 101)},
-		"bad lang":      {"content_lang": "Russian"},
-		"unknown field": {"nope": 1},
+		"path in url":     {"base_url": "https://example.com/blog"},
+		"no scheme":       {"base_url": "example.com"},
+		"js scheme":       {"base_url": "javascript:alert(1)"},
+		"credentials":     {"base_url": "https://u:p@example.com"},
+		"query":           {"base_url": "https://example.com?x=1"},
+		"long title":      {"site_title": strings.Repeat("я", 101)},
+		"bad lang":        {"content_lang": "Russian"},
+		"local tz":        {"timezone": "Local"},
+		"local lower tz":  {"timezone": "local"},
+		"unknown tz":      {"timezone": "Mars/Olympus"},
+		"overlong tz":     {"timezone": strings.Repeat("a", 65)},
+		"unknown field":   {"nope": 1},
 	} {
 		if w := put(admin, bad); w.Code != 400 {
 			t.Errorf("%s: status %d, body %s", name, w.Code, w.Body)
 		}
 	}
-	// Trailing slash is normalized, empty language defaults to ru.
-	w := put(admin, map[string]any{"base_url": "https://example.com///", "content_lang": ""})
+	// Trailing slash is normalized, empty language/timezone default to ru and Europe/Moscow.
+	w := put(admin, map[string]any{"base_url": "https://example.com///", "content_lang": "", "timezone": ""})
 	want(t, w, 200)
-	if !strings.Contains(w.Body.String(), `"base_url":"https://example.com"`) || !strings.Contains(w.Body.String(), `"content_lang":"ru"`) {
+	if !strings.Contains(w.Body.String(), `"base_url":"https://example.com"`) ||
+		!strings.Contains(w.Body.String(), `"content_lang":"ru"`) ||
+		!strings.Contains(w.Body.String(), `"timezone":"Europe/Moscow"`) {
 		t.Errorf("normalization: %s", w.Body)
 	}
+	want(t, put(admin, map[string]any{"base_url": "https://example.com", "timezone": "UTC"}), 200)
 	// Settings survive a restart: they live in the database, not in memory.
 	e.p.st.mu.Lock()
 	e.p.st.cached = nil
 	e.p.st.mu.Unlock()
-	if got := e.p.settings(context.Background()); got.BaseURL != "https://example.com" {
+	if got := e.p.settings(context.Background()); got.BaseURL != "https://example.com" || got.Timezone != "UTC" || got.location().String() != "UTC" {
 		t.Fatalf("settings not persisted: %+v", got)
 	}
 }

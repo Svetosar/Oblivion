@@ -10,14 +10,16 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"oblivion/sdk"
 )
 
 const (
-	permSettings = "content.settings" // held by administrators ("*") only
-	settingsKey  = "settings"
+	permSettings    = "content.settings" // held by administrators ("*") only
+	settingsKey     = "settings"
+	defaultTimezone = "Europe/Moscow"
 )
 
 // settings are the site-wide options editable in the admin.
@@ -31,9 +33,32 @@ type settings struct {
 	BaseURL string `json:"base_url"`
 	// ContentLang is the language the posts are written in (the <article> lang).
 	ContentLang string `json:"content_lang"`
+	// Timezone is an IANA time zone name (e.g. "Europe/Moscow") used to render
+	// publication dates on the public site.
+	Timezone string `json:"timezone"`
+
+	loc *time.Location
 }
 
 var langTagRe = regexp.MustCompile(`^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$`)
+
+func mustDefaultLoc() *time.Location {
+	if loc, err := time.LoadLocation(defaultTimezone); err == nil {
+		return loc
+	}
+	return time.UTC
+}
+
+func defaultSettings() settings {
+	return settings{ContentLang: "ru", Timezone: defaultTimezone, loc: mustDefaultLoc()}
+}
+
+func (s settings) location() *time.Location {
+	if s.loc != nil {
+		return s.loc
+	}
+	return time.UTC
+}
 
 func (s *settings) normalize() string {
 	s.SiteTitle = strings.TrimSpace(s.SiteTitle)
@@ -43,6 +68,10 @@ func (s *settings) normalize() string {
 	if s.ContentLang == "" {
 		s.ContentLang = "ru"
 	}
+	s.Timezone = strings.TrimSpace(s.Timezone)
+	if s.Timezone == "" {
+		s.Timezone = defaultTimezone
+	}
 	switch {
 	case utf8.RuneCountInString(s.SiteTitle) > 100:
 		return "site title: at most 100 characters"
@@ -51,6 +80,14 @@ func (s *settings) normalize() string {
 	case !langTagRe.MatchString(s.ContentLang):
 		return "content language must be a language code such as ru or en"
 	}
+	if len(s.Timezone) > 64 || strings.EqualFold(s.Timezone, "Local") {
+		return "timezone must be an IANA time zone name such as Europe/Moscow"
+	}
+	loc, err := time.LoadLocation(s.Timezone)
+	if err != nil {
+		return "timezone must be an IANA time zone name such as Europe/Moscow"
+	}
+	s.loc = loc
 	if s.BaseURL != "" {
 		u, err := url.Parse(s.BaseURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" ||
@@ -80,10 +117,10 @@ func (p *Plugin) settings(ctx context.Context) settings {
 	if p.st.cached != nil {
 		return *p.st.cached
 	}
-	s := settings{ContentLang: "ru"}
+	s := defaultSettings()
 	if b, ok, err := p.kv.Get(ctx, settingsKey); err == nil && ok {
 		if json.Unmarshal(b, &s) != nil || s.normalize() != "" {
-			s = settings{ContentLang: "ru"} // stored value unusable: fall back to defaults
+			s = defaultSettings() // stored value unusable: fall back to defaults
 		}
 	} else if err != nil {
 		p.h.Log().Error("load settings", "err", err)

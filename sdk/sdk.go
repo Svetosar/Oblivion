@@ -97,6 +97,9 @@ type Closer interface {
 
 // Runtime is read-only information about the running instance.
 type Runtime struct {
+	// BrandName is the human-readable product name supplied by the kernel.
+	// Plugins use this instead of hardcoding the codename or importing internal/brand.
+	BrandName string
 	// SecureCookies is true when cookies must carry the Secure flag (TLS in front).
 	SecureCookies bool
 	// ClientIP returns the client address of r. X-Forwarded-For is honored only
