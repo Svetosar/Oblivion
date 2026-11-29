@@ -40,6 +40,7 @@ export interface Me {
   username: string;
   role: string;
   perms?: Record<string, boolean>;
+  default_byline?: string;
 }
 export interface Session {
   user: Me;
@@ -57,7 +58,39 @@ export interface Item {
   author_name: string;
   updated_at: number;
   published_at: number | null;
+  rubric_id: number | null;
+  dek?: string;
+  cover_media?: string;
+  cover_caption?: string;
+  placement: number;
 }
+export type RubricColor = "blue" | "green" | "purple" | "teal" | "brown" | "olive" | "slate" | "crimson";
+export interface Rubric {
+  id: number;
+  slug: string;
+  name: string;
+  color: RubricColor;
+  position: number;
+  items: number;
+}
+export interface SiteSettings {
+  site_title: string;
+  site_description: string;
+  base_url: string;
+  content_lang: string;
+  timezone: string;
+}
+export const RUBRIC_COLORS: { id: RubricColor; label: string }[] = [
+  { id: "blue", label: "Синий" },
+  { id: "green", label: "Зелёный" },
+  { id: "purple", label: "Сливовый" },
+  { id: "teal", label: "Морской" },
+  { id: "brown", label: "Терракота" },
+  { id: "olive", label: "Оливковый" },
+  { id: "slate", label: "Индиго" },
+  { id: "crimson", label: "Бордовый" },
+];
+export const PLACEMENT_RU: Record<number, string> = { 0: "Нет", 1: "Главное", 2: "Важное" };
 export interface MediaItem {
   id: number;
   url: string;

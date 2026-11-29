@@ -50,6 +50,8 @@
   --color-success-text: var(--green-600);
   --color-success-strong: var(--green-700);
   --color-success-bg: var(--green-100);
+  --rubric-blue: #1F4FB5; --rubric-green: #0B6E4F; --rubric-purple: #8A3FA8; --rubric-teal: #00707A;
+  --rubric-brown: #B4510B; --rubric-olive: #4D7C0F; --rubric-slate: #5B4B8A; --rubric-crimson: #991B3D;
 
   /* ---- type ---- */
   --font-ui: "Onest", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -115,6 +117,8 @@
     --color-success-text: var(--green-300);
     --color-success-strong: var(--green-300);
     --color-success-bg: var(--green-900);
+    --rubric-blue: #7EB0FF; --rubric-green: #5FD3A6; --rubric-purple: #D59BF2; --rubric-teal: #5AC8D2;
+    --rubric-brown: #F0A465; --rubric-olive: #A6D65E; --rubric-slate: #B7A6F5; --rubric-crimson: #FA8CA6;
     --shadow-color: 0 0 0;
     --shadow-1: 0 1px 2px rgb(var(--shadow-color) / .35), 0 0 0 .5px rgb(255 255 255 / .06);
     --shadow-2: 0 2px 6px rgb(var(--shadow-color) / .35), 0 8px 20px rgb(var(--shadow-color) / .3);

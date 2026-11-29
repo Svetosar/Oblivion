@@ -1,28 +1,42 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { ROLE_RU, api, errMsg, fmtDate, type Me, type User } from "./api";
+import { useConfirm, useToast } from "./ui";
 
 const ROLES = ["admin", "editor", "author"];
 
 export function UsersPage({ me }: { me: Me }) {
   const [users, setUsers] = useState<User[] | null>(null);
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [err, setErr] = useState("");
+  const toast = useToast();
+  const confirm = useConfirm();
   const load = useCallback(() => {
-    api<User[]>("GET", "/auth/users").then(setUsers, (e) => setMsg({ ok: false, text: errMsg(e) }));
+    api<User[]>("GET", "/auth/users").then(setUsers, (e) => setErr(errMsg(e)));
   }, []);
   useEffect(load, [load]);
 
   // act runs an API call, shows the outcome, and reports whether it succeeded.
   const act = async (fn: () => Promise<unknown>, ok: string): Promise<boolean> => {
-    setMsg(null);
+    setErr("");
     try {
       await fn();
-      setMsg({ ok: true, text: ok });
+      toast({ kind: "success", text: ok });
       load();
       return true;
     } catch (e) {
-      setMsg({ ok: false, text: errMsg(e) });
+      setErr(errMsg(e));
       return false;
     }
+  };
+
+  const deleteUser = async (u: User) => {
+    const ok = await confirm({
+      title: `Удалить пользователя «${u.username}»?`,
+      body: "Аккаунт будет удалён без возможности восстановления. Если у пользователя есть материалы, лучше отключить его.",
+      cancelLabel: "Оставить пользователя",
+      confirmLabel: "Удалить пользователя",
+      danger: true,
+    });
+    if (ok) void act(() => api("DELETE", `/auth/users/${u.id}`), "Пользователь удалён");
   };
 
   // A role change is applied only after "Сохранить роль": it ends that user's sessions
@@ -45,9 +59,9 @@ export function UsersPage({ me }: { me: Me }) {
       <div className="top">
         <h1>Пользователи</h1>
       </div>
-      {msg && (
-        <div className={msg.ok ? "ok-box" : "err-box"} role="alert">
-          {msg.text}
+      {err && (
+        <div className="err-box" role="alert">
+          {err}
         </div>
       )}
       {users && (
@@ -124,7 +138,7 @@ export function UsersPage({ me }: { me: Me }) {
                               Сбросить пароль
                             </button>
                           )}
-                          <button className="danger sm" onClick={() => confirm(`Удалить пользователя ${u.username}? Это нельзя отменить.`) && void act(() => api("DELETE", `/auth/users/${u.id}`), "Пользователь удалён.")}>
+                          <button className="danger sm" onClick={() => void deleteUser(u)}>
                             Удалить
                           </button>
                         </>
@@ -137,7 +151,7 @@ export function UsersPage({ me }: { me: Me }) {
           </tbody>
         </table>
       )}
-      <CreateUser onCreated={() => { setMsg({ ok: true, text: "Пользователь добавлен." }); load(); }} onError={(t) => setMsg({ ok: false, text: t })} />
+      <CreateUser onCreated={() => { toast({ kind: "success", text: "Пользователь добавлен" }); load(); }} onError={(t) => setErr(t)} />
     </>
   );
 }

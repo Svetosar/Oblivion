@@ -159,3 +159,48 @@ figcaption input { font-size: 0.8rem; min-height: 36px; }
 }
 @media (prefers-reduced-motion: reduce) { .skel { animation: none; } }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ---- rubrics & colors ---- */
+.r-blue { --rc: var(--rubric-blue); }
+.r-green { --rc: var(--rubric-green); }
+.r-purple { --rc: var(--rubric-purple); }
+.r-teal { --rc: var(--rubric-teal); }
+.r-brown { --rc: var(--rubric-brown); }
+.r-olive { --rc: var(--rubric-olive); }
+.r-slate { --rc: var(--rubric-slate); }
+.r-crimson { --rc: var(--rubric-crimson); }
+.r-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--rc, var(--color-mark)); flex: 0 0 auto; }
+.rubric-badge { display: inline-flex; align-items: center; gap: 7px; font-weight: var(--weight-semibold); font-size: var(--text-sm); color: var(--rc, var(--color-text-primary)); }
+.swatches { display: flex; flex-wrap: wrap; gap: 8px; }
+.sw { min-height: 36px; padding: 0 12px; border-radius: var(--radius-full); font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--rc, var(--color-text-primary)); background: var(--color-bg-surface); border: 1px solid var(--color-border-default); }
+.sw.on { border-color: var(--rc, var(--color-text-primary)); border-width: 2px; background: var(--color-bg-hover); font-weight: var(--weight-semibold); }
+
+/* ---- content filters & newspaper editor ---- */
+.filter-bar { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
+.search-wrap { position: relative; flex: 1 1 14rem; min-width: 12rem; display: flex; align-items: center; }
+.search-wrap .ic:first-child { position: absolute; left: 12px; color: var(--color-text-muted); pointer-events: none; }
+.search-wrap input { padding-left: 38px; padding-right: 40px; }
+.search-wrap button { position: absolute; right: 4px; }
+.ed-dek { field-sizing: content; width: 100%; min-height: 0; border: 0; border-bottom: 0.5px solid var(--color-border-subtle); border-radius: 0; background: transparent; padding: 0 0 var(--space-3); font: var(--weight-regular) var(--text-md) / 1.45 var(--font-reading); resize: none; color: var(--color-text-muted); }
+.cover-box { display: flex; flex-direction: column; gap: 10px; margin-top: var(--space-4); padding-top: var(--space-4); border-top: 0.5px solid var(--color-border-subtle); }
+.cover-preview { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: var(--radius-sm); background: var(--color-bg-sunken); }
+
+/* ---- toast & alertdialog ---- */
+.toasts { position: fixed; right: var(--space-5); bottom: var(--space-5); z-index: 40; display: flex; flex-direction: column; gap: var(--space-2); max-width: min(26rem, calc(100vw - 2 * var(--space-5))); pointer-events: none; }
+.toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 14px; border-radius: var(--radius-md); background: var(--color-bg-surface); border: 0.5px solid var(--color-border-default); box-shadow: var(--shadow-3); animation: toast-in var(--duration-slow) var(--ease-out); }
+.toast-success { border-left: 3px solid var(--color-success-text); }
+.toast-error { border-left: 3px solid var(--color-danger-text); }
+.toast-info { border-left: 3px solid var(--color-info-text); }
+.toast-body { flex: 1 1 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: var(--text-sm); }
+.toast-act { display: inline-flex; align-items: center; gap: 4px; font-weight: var(--weight-semibold); }
+@keyframes toast-in { from { opacity: 0; transform: translateY(var(--shift-enter)); } to { opacity: 1; transform: none; } }
+
+.dialog-scrim { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: var(--space-4); background: rgb(0 0 0 / 0.5); }
+.dialog { width: 100%; max-width: 28rem; background: var(--color-bg-surface); border: 0.5px solid var(--color-border-default); border-radius: var(--radius-lg); box-shadow: var(--shadow-3); padding: var(--space-6); animation: toast-in var(--duration-base) var(--ease-out); }
+.dialog h2 { margin: 0 0 var(--space-2); }
+.dialog p { margin: 0 0 var(--space-5); font-size: var(--text-sm); }
+.dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-3); }
+
+@media (prefers-reduced-motion: reduce) {
+  .toast, .dialog { animation: none; }
+}

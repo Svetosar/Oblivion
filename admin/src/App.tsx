@@ -1,17 +1,29 @@
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, ROLE_RU, api, can, errMsg, onUnauthorized, setCsrf, type Session } from "./api";
+import { ApiError, ROLE_RU, api, can, errMsg, onUnauthorized, setCsrf, type Me, type Session, type SiteSettings } from "./api";
 import { dropUnsaved, go, hasUnsaved, mayLeave, useHash } from "./hooks";
 import { Login, Setup } from "./Auth";
 import { ContentEditor, ContentList } from "./Content";
+import { RubricsPage } from "./Rubrics";
 import { MediaPage } from "./Media";
 import { UsersPage } from "./Users";
 import { Account } from "./Account";
 import { SettingsPage } from "./Settings";
 import { Icon, type IconName } from "./icons";
+import { ConfirmProvider, ToastProvider } from "./ui";
 
 type State = "loading" | "login" | "setup" | { error: string } | Session;
 
 export function App() {
+  return (
+    <ToastProvider>
+      <ConfirmProvider>
+        <AppRoot />
+      </ConfirmProvider>
+    </ToastProvider>
+  );
+}
+
+function AppRoot() {
   const [state, setState] = useState<State>("loading");
   // The session ended while a page held unsaved work: ask to sign in again, but
   // keep that page (hidden) so the text survives.
@@ -68,6 +80,10 @@ export function App() {
     setState("login");
   };
 
+  const updateMe = (next: Me) => {
+    setState((cur) => (typeof cur === "object" && "user" in cur ? { ...cur, user: next } : cur));
+  };
+
   if (state === "loading") return <p className="center muted">Загрузка…</p>;
   if (typeof state === "object" && "error" in state)
     return (
@@ -83,24 +99,33 @@ export function App() {
     <>
       {expired && <Login note="Сессия закончилась. Войдите снова: несохранённый текст сохранён." onDone={(s) => void reentered(userId, s)} />}
       <div hidden={expired}>
-        <Shell key={userId} session={state} onLogout={loggedOut} />
+        <Shell key={userId} session={state} onLogout={loggedOut} onMeUpdate={updateMe} />
       </div>
     </>
   );
 }
 
-function Shell({ session, onLogout }: { session: Session; onLogout: () => void }) {
+function Shell({ session, onLogout, onMeUpdate }: { session: Session; onLogout: () => void; onMeUpdate: (next: Me) => void }) {
   const hash = useHash();
   const me = session.user;
   // The editor of an existing item learns its kind only after loading; it reports it
   // so the right menu entry can be highlighted.
   const [editorKind, setEditorKind] = useState<"post" | "page" | null>(null);
   const [menu, setMenu] = useState(false); // the drawer on a phone
+  const [siteTitle, setSiteTitle] = useState("");
   const [path] = hash.split("?");
   const parts = path.split("/").filter(Boolean);
 
   // Going to another page closes the drawer.
   useEffect(() => setMenu(false), [hash]);
+
+  useEffect(() => {
+    if (!can(me, "content.read")) return;
+    api<SiteSettings>("GET", "/content/settings").then(
+      (s) => setSiteTitle(s.site_title ?? ""),
+      () => {},
+    );
+  }, [me]);
 
   const logout = async () => {
     if (!mayLeave()) return;
@@ -118,6 +143,9 @@ function Shell({ session, onLogout }: { session: Session; onLogout: () => void }
     case "content":
       page = parts[1] ? <ContentEditor key={hash} me={me} idOrNew={parts[1]} query={hash.split("?")[1] ?? ""} onKind={setEditorKind} /> : <ContentList me={me} query={hash.split("?")[1] ?? ""} />;
       break;
+    case "rubrics":
+      page = can(me, "content.read") ? <RubricsPage me={me} /> : <p className="error">Нет доступа.</p>;
+      break;
     case "media":
       page = <MediaPage me={me} />;
       break;
@@ -125,10 +153,10 @@ function Shell({ session, onLogout }: { session: Session; onLogout: () => void }
       page = can(me, "users.manage") ? <UsersPage me={me} /> : <p className="error">Нет доступа.</p>;
       break;
     case "settings":
-      page = can(me, "content.settings") ? <SettingsPage /> : <p className="error">Нет доступа.</p>;
+      page = can(me, "content.settings") ? <SettingsPage onSiteTitle={setSiteTitle} /> : <p className="error">Нет доступа.</p>;
       break;
     case "account":
-      page = <Account me={me} />;
+      page = <Account me={me} onMeUpdate={onMeUpdate} />;
       break;
     default:
       page = (
@@ -158,6 +186,7 @@ function Shell({ session, onLogout }: { session: Session; onLogout: () => void }
       {label}
     </a>
   );
+  const brandTitle = siteTitle || "Админка";
   return (
     <div className="app">
       <header className="topbar">
@@ -166,18 +195,19 @@ function Shell({ session, onLogout }: { session: Session; onLogout: () => void }
         </button>
         <a className="brand" href="#/" style={{ padding: 0 }}>
           <i className="dot" />
-          Админка
+          {brandTitle}
         </a>
       </header>
       <div className={"scrim" + (menu ? " open" : "")} onClick={() => setMenu(false)} />
       <aside className={"side" + (menu ? " open" : "")} aria-label="Меню">
         <a className="brand" href="#/">
           <i className="dot" />
-          Админка
+          {brandTitle}
         </a>
         <nav className="navs" aria-label="Разделы">
           {link("/content?kind=post", "Материалы", "doc", kindNow === "post")}
           {link("/content?kind=page", "Страницы", "page", kindNow === "page")}
+          {can(me, "content.read") && link("/rubrics", "Рубрики", "tag", parts[0] === "rubrics")}
           {link("/media", "Медиа", "image", parts[0] === "media")}
           {can(me, "users.manage") && link("/users", "Пользователи", "users", parts[0] === "users")}
           {can(me, "content.settings") && link("/settings", "Настройки", "gear", parts[0] === "settings")}

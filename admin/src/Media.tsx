@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Icon } from "./icons";
 import { altText, api, errMsg, mergeById, type Me, type MediaItem } from "./api";
+import { useConfirm, useToast } from "./ui";
 
 const kb = (n: number) => (n < 1024 * 1024 ? (n / 1024).toFixed(0) + " КБ" : (n / 1024 / 1024).toFixed(1) + " МБ");
 
@@ -9,8 +10,10 @@ const PAGE = 48;
 export function MediaPage({ me }: { me: Me }) {
   const [items, setItems] = useState<MediaItem[] | null>(null);
   const [more, setMore] = useState(false);
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  const confirm = useConfirm();
 
   const load = useCallback(() => {
     api<MediaItem[]>("GET", `/media/items?limit=${PAGE}`).then(
@@ -18,7 +21,7 @@ export function MediaPage({ me }: { me: Me }) {
         setItems(r);
         setMore(r.length === PAGE);
       },
-      (e) => setMsg({ ok: false, text: errMsg(e) }),
+      (e) => setErr(errMsg(e)),
     );
   }, []);
   useEffect(load, [load]);
@@ -29,14 +32,14 @@ export function MediaPage({ me }: { me: Me }) {
         setItems((cur) => mergeById(cur ?? [], r));
         setMore(r.length === PAGE);
       },
-      (e) => setMsg({ ok: false, text: errMsg(e) }),
+      (e) => setErr(errMsg(e)),
     );
   };
 
   const upload = async (files: FileList | null) => {
     if (!files?.length) return;
     setBusy(true);
-    setMsg(null);
+    setErr("");
     let done = 0;
     for (const f of Array.from(files)) {
       const fd = new FormData();
@@ -45,21 +48,29 @@ export function MediaPage({ me }: { me: Me }) {
         await api("POST", "/media/items", fd);
         done++;
       } catch (e) {
-        setMsg({ ok: false, text: `${f.name}: ${errMsg(e)}` });
+        setErr(`${f.name}: ${errMsg(e)}`);
       }
     }
-    if (done) setMsg((m) => m ?? { ok: true, text: `Загружено файлов: ${done}. Данные о съёмке, в том числе место, удалены.` });
+    if (done) toast({ kind: "success", text: `Загружено файлов: ${done}. Данные о съёмке удалены.` });
     setBusy(false);
     load();
   };
 
   const remove = async (m: MediaItem) => {
-    if (!confirm(`Удалить «${m.filename}»? На страницах, где она используется, останется пустое место.`)) return;
+    const ok = await confirm({
+      title: `Удалить «${m.filename}»?`,
+      body: "На страницах, где эта картинка используется, останется пустое место.",
+      cancelLabel: "Оставить файл",
+      confirmLabel: "Удалить файл",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api("DELETE", `/media/items/${m.id}`);
+      toast({ kind: "success", text: "Файл удалён" });
       load();
     } catch (e) {
-      setMsg({ ok: false, text: errMsg(e) });
+      toast({ kind: "error", text: errMsg(e) });
     }
   };
 
@@ -74,9 +85,9 @@ export function MediaPage({ me }: { me: Me }) {
         </label>
       </div>
       <p className="muted" style={{ margin: 0 }}>JPEG, PNG, GIF или WebP, до 10 МБ каждая. Данные о съёмке (EXIF, в том числе место) удаляются при загрузке.</p>
-      {msg && (
-        <div className={msg.ok ? "ok-box" : "err-box"} role="alert">
-          {msg.text}
+      {err && (
+        <div className="err-box" role="alert">
+          {err}
         </div>
       )}
       {items && items.length === 0 && (

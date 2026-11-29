@@ -1,19 +1,29 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { api, errMsg } from "./api";
+import { api, errMsg, type SiteSettings } from "./api";
 import { useUnsavedGuard } from "./hooks";
 import { Icon } from "./icons";
+import { useToast } from "./ui";
 
-interface SiteSettings {
-  site_title: string;
-  site_description: string;
-  base_url: string;
-  content_lang: string;
-}
+const COMMON_TZ = [
+  "Europe/Moscow",
+  "Europe/Kaliningrad",
+  "Europe/Samara",
+  "Asia/Yekaterinburg",
+  "Asia/Omsk",
+  "Asia/Novosibirsk",
+  "Asia/Krasnoyarsk",
+  "Asia/Irkutsk",
+  "Asia/Yakutsk",
+  "Asia/Vladivostok",
+  "Asia/Kamchatka",
+  "UTC",
+];
 
-export function SettingsPage() {
+export function SettingsPage({ onSiteTitle }: { onSiteTitle?: (title: string) => void }) {
   const [s, setS] = useState<SiteSettings | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const saved = useRef(""); // what the server holds, as JSON
+  const toast = useToast();
   useUnsavedGuard(() => s !== null && JSON.stringify(s) !== saved.current);
   useEffect(() => {
     api<SiteSettings>("GET", "/content/settings").then(
@@ -33,7 +43,8 @@ export function SettingsPage() {
       const r = await api<SiteSettings>("PUT", "/content/settings", s);
       saved.current = JSON.stringify(r);
       setS(r);
-      setMsg({ ok: true, text: "Сохранено." });
+      onSiteTitle?.(r.site_title);
+      toast({ kind: "success", text: "Сохранено" });
     } catch (e) {
       setMsg({ ok: false, text: errMsg(e) });
     }
@@ -76,8 +87,18 @@ export function SettingsPage() {
           <input value={s.content_lang} onChange={set("content_lang")} maxLength={11} style={{ maxWidth: "14rem" }} />
           <span className="help">Код языка, например ru или en</span>
         </label>
-        {msg && (
-          <div className={msg.ok ? "ok-box" : "err-box"} role="alert" style={{ marginTop: 16 }}>
+        <label>
+          Часовой пояс редакции
+          <input value={s.timezone} onChange={set("timezone")} list="tz-list" maxLength={64} placeholder="Europe/Moscow" style={{ maxWidth: "20rem" }} />
+          <datalist id="tz-list">
+            {COMMON_TZ.map((tz) => (
+              <option key={tz} value={tz} />
+            ))}
+          </datalist>
+          <span className="help">Название IANA (например, Europe/Moscow). По нему показываются даты на сайте</span>
+        </label>
+        {msg && !msg.ok && (
+          <div className="err-box" role="alert" style={{ marginTop: 16 }}>
             {msg.text}
           </div>
         )}
