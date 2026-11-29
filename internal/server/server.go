@@ -5,10 +5,12 @@ package server
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"oblivion/internal/admin"
@@ -18,7 +20,7 @@ import (
 )
 
 // New builds the HTTP server. Routes are registered on a ServeMux (Go 1.22+ patterns).
-func New(cfg config.Config, log *slog.Logger, d *sql.DB, mgr *plugins.Manager) *http.Server {
+func New(cfg config.Config, log *slog.Logger, d *sql.DB, mgr *plugins.Manager, adminPrefix string) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
@@ -35,11 +37,12 @@ func New(cfg config.Config, log *slog.Logger, d *sql.DB, mgr *plugins.Manager) *
 	// Everything else belongs to plugins: /api/ to their API routes, the rest
 	// to their public routes. The identity middleware resolves the principal
 	// for every request and fails closed.
-	adminUI := admin.Handler()
-	mux.Handle("GET /admin", http.RedirectHandler("/admin/", http.StatusMovedPermanently))
-	mux.Handle("GET /admin/", adminUI)
+	mount := "/" + adminPrefix + "/admin"
+	adminUI := admin.Handler(adminPrefix, cfg.SecureCookie)
+	mux.Handle("GET "+mount, http.RedirectHandler(mount+"/", http.StatusMovedPermanently))
+	mux.Handle("GET "+mount+"/", adminUI)
 	mgr.RegisterKernelAPI(mux)
-	mux.Handle("/api/", mgr.APIHandler())
+	mux.Handle("/api/", adminGate(adminPrefix, cfg.SecureCookie, mgr.APIHandler()))
 	mux.Handle("/", mgr.PublicHandler())
 
 	// First is outermost. Security headers wrap everything, so even a panic
@@ -47,7 +50,7 @@ func New(cfg config.Config, log *slog.Logger, d *sql.DB, mgr *plugins.Manager) *
 	handler := httpx.Chain(mux,
 		httpx.SecurityHeaders(cfg.SecureCookie),
 		httpx.Recover(log),
-		httpx.AccessLog(log),
+		httpx.AccessLog(log, "/"+adminPrefix),
 		httpx.ForwardedHint(log, cfg.TrustedProxies),
 		httpx.Gzip,
 		bodyLimit(cfg.MaxBodyBytes, mgr),
@@ -97,4 +100,23 @@ func bodyLimit(def int64, mgr *plugins.Manager) func(http.Handler) http.Handler 
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// adminGate hides unauthenticated auth entry points behind the gate cookie
+// issued when visiting the secret admin URL. Direct bot hits receive 404.
+func adminGate(prefix string, secureCookie bool, next http.Handler) http.Handler {
+	cookieName := admin.GateCookieName(secureCookie)
+	want := []byte(admin.GateCookieValue(prefix))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if p == "/api/v1/auth/login" || p == "/api/v1/auth/setup" ||
+			p == "/api/v1/auth/challenge" || strings.HasPrefix(p, "/api/v1/auth/captcha/") {
+			c, err := r.Cookie(cookieName)
+			if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), want) != 1 {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }

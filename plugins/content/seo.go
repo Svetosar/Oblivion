@@ -120,7 +120,7 @@ func isoDate(ts int64) string { return time.Unix(ts, 0).UTC().Format(time.RFC333
 func (p *Plugin) handleRobots(w http.ResponseWriter, r *http.Request) {
 	st := p.settings(r.Context())
 	var b strings.Builder
-	b.WriteString("User-agent: *\nAllow: /\nDisallow: /admin/\nDisallow: /api/\n")
+	b.WriteString("User-agent: *\nAllow: /\nDisallow: /api/\n")
 	if st.BaseURL != "" {
 		b.WriteString("\nSitemap: " + st.BaseURL + "/sitemap.xml\n")
 	}

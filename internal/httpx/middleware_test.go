@@ -101,6 +101,14 @@ func TestAccessLogSkipsSuccessfulHealthchecks(t *testing.T) {
 	if !strings.Contains(buf.String(), "status=503") {
 		t.Fatalf("a failing healthcheck must be logged: %s", buf)
 	}
+
+	buf.Reset()
+	status = 200
+	hr := AccessLog(log, "/secret123")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+	logged(t, hr, httptest.NewRequest("GET", "/secret123/admin/assets/app.js", nil))
+	if strings.Contains(buf.String(), "secret123") || !strings.Contains(buf.String(), "path=/<admin>/admin/assets/app.js") {
+		t.Fatalf("secret prefix leaked or not masked: %s", buf)
+	}
 }
 
 func req(remote string, hdr map[string]string) *http.Request {

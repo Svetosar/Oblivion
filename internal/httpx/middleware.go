@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
@@ -77,7 +78,8 @@ func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 // AccessLog logs method, path and status. Privacy: no IP, no query string,
 // no User-Agent, no Referer are written. A successful /healthz is not logged: the
 // container healthcheck calls it every 30 seconds and would bury everything else.
-func AccessLog(log *slog.Logger) func(http.Handler) http.Handler {
+// Any secret URL prefix in redactPrefixes is masked as "/<admin>" before logging.
+func AccessLog(log *slog.Logger, redactPrefixes ...string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
@@ -86,7 +88,14 @@ func AccessLog(log *slog.Logger) func(http.Handler) http.Handler {
 			if r.URL.Path == "/healthz" && sw.status == http.StatusOK {
 				return
 			}
-			log.Info("http", "method", r.Method, "path", r.URL.Path, "status", sw.status, "ms", time.Since(start).Milliseconds())
+			p := r.URL.Path
+			for _, pre := range redactPrefixes {
+				if pre != "" && (p == pre || strings.HasPrefix(p, pre+"/")) {
+					p = "/<admin>" + strings.TrimPrefix(p, pre)
+					break
+				}
+			}
+			log.Info("http", "method", r.Method, "path", p, "status", sw.status, "ms", time.Since(start).Milliseconds())
 		})
 	}
 }

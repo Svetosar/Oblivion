@@ -266,6 +266,8 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		return a.user(ctx, rest)
 	case "plugin":
 		return a.plugin(ctx, rest)
+	case "admin-path":
+		return a.adminPath(ctx, rest)
 	case "backup":
 		return a.backup(ctx, rest)
 	case "restore":
@@ -290,6 +292,7 @@ const usage = `usage:
   %[1]s user disable LOGIN | enable LOGIN
   %[1]s plugin list
   %[1]s plugin enable ID | disable ID
+  %[1]s admin-path [--rotate]
   %[1]s backup [FILE]
   %[1]s restore FILE [--replace]            (--replace: overwrite existing data; it is saved first)
   %[1]s update [--image REF]                (backs up first; restores the old container if the new one does not start)
@@ -396,7 +399,12 @@ func (a *app) install(ctx context.Context, args []string) error {
 	if err := a.saveState(st); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.out, "\nThe server answers on http://127.0.0.1:%d (admin panel: /admin/).\n", st.Port)
+	var apOut strings.Builder
+	if err := a.oneShot(ctx, st, nil, &apOut, "admin-path"); err == nil && strings.TrimSpace(apOut.String()) != "" {
+		fmt.Fprintf(a.out, "\nThe server answers on http://127.0.0.1:%d (admin panel: %s).\n", st.Port, strings.TrimSpace(apOut.String()))
+	} else {
+		fmt.Fprintf(a.out, "\nThe server answers on http://127.0.0.1:%d (run `%s admin-path` for the admin URL).\n", st.Port, ctlName)
+	}
 	if *insecure {
 		fmt.Fprintln(a.out, "Plain HTTP: cookies are not marked Secure. Do not expose this to the internet.")
 	} else {
@@ -477,6 +485,17 @@ func (a *app) plugin(ctx context.Context, args []string) error {
 		return fmt.Errorf("%q is not a valid plugin id", rest[0])
 	}
 	return a.oneShot(ctx, st, nil, a.out, append([]string{"plugin", sub}, rest...)...)
+}
+
+func (a *app) adminPath(ctx context.Context, args []string) error {
+	st, err := a.loadState()
+	if err != nil {
+		return err
+	}
+	if len(args) > 1 || (len(args) == 1 && args[0] != "--rotate") {
+		return errors.New("usage: admin-path [--rotate]")
+	}
+	return a.oneShot(ctx, st, nil, a.out, append([]string{"admin-path"}, args...)...)
 }
 
 func (a *app) backup(ctx context.Context, args []string) error {

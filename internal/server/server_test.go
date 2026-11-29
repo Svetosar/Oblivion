@@ -52,7 +52,8 @@ func TestServerWiringAndBodyLimits(t *testing.T) {
 	if err := mgr.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	srv := New(config.Config{MaxBodyBytes: 1024, SecureCookie: true}, log, d, mgr)
+	const prefix = "abcd1234abcd1234abcd1234abcd1234"
+	srv := New(config.Config{MaxBodyBytes: 1024, SecureCookie: true}, log, d, mgr, prefix)
 
 	do := func(method, path string, n int) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(strings.Repeat("x", n)))
@@ -108,7 +109,8 @@ func TestSecurityHeadersOnEveryAnswer(t *testing.T) {
 		if e := mgr.Start(context.Background()); e != nil {
 			t.Fatal(e)
 		}
-		srv := New(config.Config{MaxBodyBytes: 1024, SecureCookie: true}, log, d, mgr)
+		const prefix = "abcd1234abcd1234abcd1234abcd1234"
+	srv := New(config.Config{MaxBodyBytes: 1024, SecureCookie: true}, log, d, mgr, prefix)
 		w := httptest.NewRecorder()
 		srv.Handler.ServeHTTP(w, httptest.NewRequest("GET", "/anything", nil))
 		if w.Code != 403 && w.Code != 500 {
@@ -159,7 +161,7 @@ func TestResponseControllerWorksThroughTheWholeChain(t *testing.T) {
 	if err := mgr.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	srv := New(config.Config{MaxBodyBytes: 1 << 20}, log, d, mgr)
+	srv := New(config.Config{MaxBodyBytes: 1 << 20}, log, d, mgr, "abcd1234abcd1234abcd1234abcd1234")
 	srv.ReadTimeout = 300 * time.Millisecond // far shorter than the slow body below
 	ts := httptest.NewUnstartedServer(srv.Handler)
 	ts.Config.ReadTimeout = srv.ReadTimeout

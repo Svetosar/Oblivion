@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"oblivion/internal/admin"
 	"oblivion/internal/backup"
 	"oblivion/internal/brand"
 	"oblivion/internal/config"
@@ -49,6 +50,8 @@ func run() error {
 			return runUser(cfg, os.Args[2:])
 		case "plugin":
 			return runPlugin(cfg, os.Args[2:])
+		case "admin-path":
+			return runAdminPath(cfg, os.Args[2:])
 		case "restore":
 			return runRestore(cfg, os.Args[2:])
 		default:
@@ -85,7 +88,11 @@ func run() error {
 	}
 	defer mgr.Close(context.Background())
 
-	srv := server.New(cfg, log, d, mgr)
+	adminPrefix, err := admin.EnsurePrefix(ctx, d)
+	if err != nil {
+		return err
+	}
+	srv := server.New(cfg, log, d, mgr, adminPrefix)
 	return server.Serve(ctx, srv, cfg.ShutdownWait, log)
 }
 

@@ -498,7 +498,7 @@ func TestDefaultsAreRussianAndSafeWithoutBaseURL(t *testing.T) {
 	want(t, e.get("/feed.xml", ""), 404)
 	rb := e.get("/robots.txt", "")
 	want(t, rb, 200)
-	if !strings.Contains(rb.Body.String(), "Disallow: /admin/") || strings.Contains(rb.Body.String(), "Sitemap:") {
+	if !strings.Contains(rb.Body.String(), "Disallow: /api/") || strings.Contains(rb.Body.String(), "/admin") || strings.Contains(rb.Body.String(), "Sitemap:") {
 		t.Fatalf("robots: %q", rb.Body)
 	}
 	// One <h1> per page: "# Раздел" in the body becomes <h2>.

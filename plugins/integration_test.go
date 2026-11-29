@@ -23,6 +23,7 @@ import (
 	"sync"
 	"testing"
 
+	"oblivion/internal/admin"
 	"oblivion/internal/config"
 	"oblivion/internal/db"
 	"oblivion/internal/httpx"
@@ -63,7 +64,11 @@ func TestWholeSystem(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mgr.Close(context.Background())
-	ts := httptest.NewServer(server.New(cfg, log, d, mgr).Handler)
+	adminPrefix, err := admin.EnsurePrefix(context.Background(), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(server.New(cfg, log, d, mgr, adminPrefix).Handler)
 	defer ts.Close()
 
 	jar, _ := cookiejar.New(nil)
@@ -104,12 +109,22 @@ func TestWholeSystem(t *testing.T) {
 		}
 	}
 
-	// 1. First run: the setup token is in the log, and only then.
+	// 0. /admin and un-gated auth setup must return 404 until the secret admin URL is visited.
+	resp, b := do("GET", "/admin", nil, "", nil)
+	expect(resp, b, 404)
 	m := regexp.MustCompile(`setup_token=(\S+)`).FindStringSubmatch(logs.String())
 	if m == nil {
 		t.Fatalf("no setup token in log:\n%s", logs)
 	}
-	resp, b := do("GET", "/api/v1/auth/setup", nil, "", nil)
+	resp, b = do("POST", "/api/v1/auth/setup", js(map[string]string{"token": m[1], "username": "admin", "password": "a very long password"}), "application/json", nil)
+	expect(resp, b, 404)
+	resp, b = do("GET", "/"+adminPrefix+"/admin/", nil, "", nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("secret admin path: %d %s", resp.StatusCode, b)
+	}
+
+	// 1. First run: the setup token is in the log, and only then.
+	resp, b = do("GET", "/api/v1/auth/setup", nil, "", nil)
 	expect(resp, b, 200)
 	resp, b = do("POST", "/api/v1/auth/setup", js(map[string]string{"token": m[1], "username": "admin", "password": "a very long password"}), "application/json", nil)
 	expect(resp, b, 201)
@@ -278,12 +293,12 @@ func TestWholeSystem(t *testing.T) {
 	}
 	for path, marker := range map[string]string{
 		"/sitemap.xml": "https://example.com/posts/more", "/feed.xml": "<title>Море</title>", "/robots.txt": "Sitemap: https://example.com/sitemap.xml",
-		"/": "<h1 class=\"sr-only\">Дневник</h1>", "/admin/": "",
+		"/": "<h1 class=\"sr-only\">Дневник</h1>", "/" + adminPrefix + "/admin/": "",
 	} {
 		resp, b = do("GET", path, nil, "", nil)
-		if path == "/admin/" {
+		if path == "/"+adminPrefix+"/admin/" {
 			if resp.StatusCode != 200 && resp.StatusCode != 503 { // 503 when the SPA has not been built
-				t.Errorf("/admin/: %d", resp.StatusCode)
+				t.Errorf("admin: %d", resp.StatusCode)
 			}
 			continue
 		}
@@ -317,6 +332,10 @@ func TestKernelPluginEndpointsAndDisabledContent(t *testing.T) {
 	defer d.Close()
 	cfg := config.Config{SecureCookie: false, MaxBodyBytes: 1 << 20, DataDir: t.TempDir()}
 
+	adminPrefix, err := admin.EnsurePrefix(context.Background(), d)
+	if err != nil {
+		t.Fatal(err)
+	}
 	boot := func() (*iplugins.Manager, *httptest.Server) {
 		mgr := iplugins.New(log, d, officialplugins.EssentialIDs...)
 		mgr.SetDataDir(cfg.DataDir)
@@ -327,7 +346,7 @@ func TestKernelPluginEndpointsAndDisabledContent(t *testing.T) {
 		if err := mgr.Start(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		return mgr, httptest.NewServer(server.New(cfg, log, d, mgr).Handler)
+		return mgr, httptest.NewServer(server.New(cfg, log, d, mgr, adminPrefix).Handler)
 	}
 	mgr, ts := boot()
 	defer mgr.Close(context.Background())
@@ -365,6 +384,13 @@ func TestKernelPluginEndpointsAndDisabledContent(t *testing.T) {
 	}
 	if st, _ := do("GET", "/api/v1/kernel/plugins", nil); st != 401 {
 		t.Fatalf("unauth plugins = %d, want 401", st)
+	}
+
+	// Visit secret admin path to obtain gate cookie before setup.
+	if resp, err := c.Get(ts.URL + "/" + adminPrefix + "/admin/"); err != nil {
+		t.Fatal(err)
+	} else {
+		resp.Body.Close()
 	}
 
 	// Setup admin, then create an author and test RBAC.
