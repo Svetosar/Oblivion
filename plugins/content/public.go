@@ -11,6 +11,7 @@ import (
 	"html"
 	"html/template"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -54,7 +55,6 @@ type pageData struct {
 	Path          string // canonical path ("/posts/x", "/?page=2"); empty = no canonical
 	OGType        string // "website" or "article"
 	OGImage       string // root-relative path of the share image, or ""
-	PreloadImage  string // root-relative path of LCP cover image to preload, or ""
 	IsHome        bool
 	PageNum       int
 	Lead          *listEntry
@@ -163,10 +163,10 @@ func (p *Plugin) redirectNoSlash(prefix string) http.HandlerFunc {
 	}
 }
 
-func handleFavicon(w http.ResponseWriter, _ *http.Request) {
+func handleFavicon(w http.ResponseWriter, r *http.Request) {
 	b, err := themeFS.ReadFile("theme/favicon.svg")
 	if err != nil {
-		http.NotFound(w, nil)
+		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", "image/svg+xml")
@@ -188,12 +188,12 @@ var themeFonts = map[string]bool{
 func handleFont(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !themeFonts[name] {
-		http.NotFound(w, nil)
+		http.NotFound(w, r)
 		return
 	}
 	b, err := themeFS.ReadFile("theme/fonts/" + name)
 	if err != nil {
-		http.NotFound(w, nil)
+		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", "font/woff2")
@@ -201,15 +201,24 @@ func handleFont(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(b)
 }
 
-func handleCSS(w http.ResponseWriter, _ *http.Request) {
+func handleCSS(w http.ResponseWriter, r *http.Request) {
 	b, err := themeFS.ReadFile("theme/style.css")
 	if err != nil {
-		http.NotFound(w, nil)
+		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	w.Header().Set("Cache-Control", "public, max-age=300")
-	_, _ = w.Write(b)
+	serveBytes(w, r, "text/css; charset=utf-8", b, "")
+}
+
+var ogVariantRe = regexp.MustCompile(`/media/[0-9a-f]{32}-1600\.(?:jpg|png|gif|webp)`)
+
+// ogVariant picks the 1600px variant from coverHTML's srcset when present so
+// social previews do not pull a multi-megabyte original.
+func ogVariant(coverHTML template.HTML, fallback string) string {
+	if m := ogVariantRe.FindString(string(coverHTML)); m != "" {
+		return m
+	}
+	return fallback
 }
 
 func (p *Plugin) coverHTML(ctx context.Context, cover, alt string, eager bool) template.HTML {
@@ -374,15 +383,20 @@ func (p *Plugin) render(w http.ResponseWriter, r *http.Request, code int, t *tem
 		return
 	}
 	// The chrome language follows the visitor; caches must keep variants apart.
-	w.Header().Add("Vary", "Accept-Language")
 	if code != http.StatusOK {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.WriteHeader(code)
-		_, _ = w.Write(out)
+		writeHTMLStatus(w, code, out)
 		return
 	}
+	w.Header().Add("Vary", "Accept-Language")
 	serveBytes(w, r, "text/html; charset=utf-8", out, "")
+}
+
+func writeHTMLStatus(w http.ResponseWriter, code int, out []byte) {
+	w.Header().Add("Vary", "Accept-Language")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(code)
+	_, _ = w.Write(out)
 }
 
 func (p *Plugin) structuredData(d pageData, st settings, abs func(string) string) template.HTML {
@@ -431,19 +445,27 @@ func (p *Plugin) structuredData(d pageData, st settings, abs func(string) string
 func (p *Plugin) notFound(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	st, ui := p.settings(ctx), pickLang(r)
-	var recent []listEntry
-	rows, err := p.db.QueryContext(ctx,
-		`SELECT i.id, i.slug, i.title, i.lead, i.dek, i.cover_media, i.published_at,
-		        COALESCE(r.slug, ''), COALESCE(r.name, ''), COALESCE(r.color, '')
-		 FROM content_items i
-		 LEFT JOIN content_rubrics r ON r.id = i.rubric_id
-		 WHERE i.kind = 'post' AND i.status = 'published'
-		 ORDER BY i.published_at DESC, i.id DESC LIMIT 5`)
-	if err == nil {
-		recent, _ = scanListEntries(rows, st.location(), ui.Lang)
-		rows.Close()
+	key := "404:" + ui.Lang + ":" + isoDay(p.now().Unix(), st.location())
+	out, err := p.cachedDoc(key, func() ([]byte, error) {
+		var recent []listEntry
+		rows, err := p.db.QueryContext(ctx,
+			`SELECT i.id, i.slug, i.title, i.lead, i.dek, i.cover_media, i.published_at,
+			        COALESCE(r.slug, ''), COALESCE(r.name, ''), COALESCE(r.color, '')
+			 FROM content_items i
+			 LEFT JOIN content_rubrics r ON r.id = i.rubric_id
+			 WHERE i.kind = 'post' AND i.status = 'published'
+			 ORDER BY i.published_at DESC, i.id DESC LIMIT 5`)
+		if err == nil {
+			recent, _ = scanListEntries(rows, st.location(), ui.Lang)
+			rows.Close()
+		}
+		return p.buildPageHTML(ctx, st, ui, http.StatusNotFound, tplNotFound, pageData{PageTitle: ui.NotFound, Recent: recent})
+	})
+	if err != nil {
+		p.internalErr(w, "render 404", err)
+		return
 	}
-	p.render(w, r, http.StatusNotFound, tplNotFound, pageData{PageTitle: ui.NotFound, Recent: recent})
+	writeHTMLStatus(w, http.StatusNotFound, out)
 }
 
 func (p *Plugin) nav(ctx context.Context) ([]navItem, error) {
@@ -612,7 +634,7 @@ func (p *Plugin) buildFrontPageData(ctx context.Context, st settings, ui *tr, lo
 		leadID = d.Lead.ID
 		if d.Lead.CoverMedia != "" {
 			d.Lead.CoverHTML = p.coverHTML(ctx, d.Lead.CoverMedia, d.Lead.Title, true)
-			d.PreloadImage = "/media/" + d.Lead.CoverMedia
+			d.OGImage = ogVariant(d.Lead.CoverHTML, "/media/"+d.Lead.CoverMedia)
 		}
 	}
 
@@ -689,32 +711,7 @@ func (p *Plugin) buildFrontPageData(ctx context.Context, st settings, ui *tr, lo
 	return d, nil
 }
 
-func (p *Plugin) handleRubric(w http.ResponseWriter, r *http.Request) {
-	slug := r.PathValue("slug")
-	if !slugRe.MatchString(slug) || len(slug) > maxRubricSlug {
-		p.notFound(w, r)
-		return
-	}
-	pg, ok := parsePageNum(r)
-	if !ok {
-		p.notFound(w, r)
-		return
-	}
-	ctx := r.Context()
-	var rub rubricRef
-	err := p.db.QueryRowContext(ctx, `SELECT id, slug, name, color FROM content_rubrics WHERE slug = ?`, slug).
-		Scan(&rub.ID, &rub.Slug, &rub.Name, &rub.Color)
-	if errors.Is(err, sql.ErrNoRows) {
-		p.notFound(w, r)
-		return
-	}
-	if err != nil {
-		p.internalErr(w, "load rubric", err)
-		return
-	}
-	st, ui := p.settings(ctx), pickLang(r)
-	loc := st.location()
-
+func (p *Plugin) buildRubricPageData(ctx context.Context, st settings, ui *tr, rub rubricRef, pg int) (pageData, bool, error) {
 	rows, err := p.db.QueryContext(ctx,
 		`SELECT i.id, i.slug, i.title, i.lead, i.dek, i.cover_media, i.published_at,
 		        r.slug, r.name, r.color
@@ -723,18 +720,15 @@ func (p *Plugin) handleRubric(w http.ResponseWriter, r *http.Request) {
 		 WHERE i.rubric_id = ? AND i.kind = 'post' AND i.status = 'published'
 		 ORDER BY i.published_at DESC, i.id DESC LIMIT ? OFFSET ?`, rub.ID, pageSize+1, (pg-1)*pageSize)
 	if err != nil {
-		p.internalErr(w, "list rubric posts", err)
-		return
+		return pageData{}, false, err
 	}
-	posts, err := scanListEntries(rows, loc, ui.Lang)
+	posts, err := scanListEntries(rows, st.location(), ui.Lang)
 	rows.Close()
 	if err != nil {
-		p.internalErr(w, "scan rubric posts", err)
-		return
+		return pageData{}, false, err
 	}
 	if pg > 1 && len(posts) == 0 {
-		p.notFound(w, r)
-		return
+		return pageData{}, false, nil
 	}
 	d := pageData{
 		PageTitle:     rub.Name,
@@ -761,6 +755,61 @@ func (p *Plugin) handleRubric(w http.ResponseWriter, r *http.Request) {
 	}
 	p.attachCovers(ctx, posts)
 	d.Posts = posts
+	return d, true, nil
+}
+
+func (p *Plugin) handleRubric(w http.ResponseWriter, r *http.Request) {
+	slug := r.PathValue("slug")
+	if !slugRe.MatchString(slug) || len(slug) > maxRubricSlug {
+		p.notFound(w, r)
+		return
+	}
+	pg, ok := parsePageNum(r)
+	if !ok {
+		p.notFound(w, r)
+		return
+	}
+	ctx := r.Context()
+	var rub rubricRef
+	err := p.db.QueryRowContext(ctx, `SELECT id, slug, name, color FROM content_rubrics WHERE slug = ?`, slug).
+		Scan(&rub.ID, &rub.Slug, &rub.Name, &rub.Color)
+	if errors.Is(err, sql.ErrNoRows) {
+		p.notFound(w, r)
+		return
+	}
+	if err != nil {
+		p.internalErr(w, "load rubric", err)
+		return
+	}
+	st, ui := p.settings(ctx), pickLang(r)
+
+	if pg == 1 {
+		key := "rubric:" + rub.Slug + ":" + ui.Lang + ":" + isoDay(p.now().Unix(), st.location())
+		out, err := p.cachedDoc(key, func() ([]byte, error) {
+			d, _, err := p.buildRubricPageData(ctx, st, ui, rub, 1)
+			if err != nil {
+				return nil, err
+			}
+			return p.buildPageHTML(ctx, st, ui, http.StatusOK, tplRubric, d)
+		})
+		if err != nil {
+			p.internalErr(w, "render rubric page", err)
+			return
+		}
+		w.Header().Add("Vary", "Accept-Language")
+		serveBytes(w, r, "text/html; charset=utf-8", out, "")
+		return
+	}
+
+	d, found, err := p.buildRubricPageData(ctx, st, ui, rub, pg)
+	if err != nil {
+		p.internalErr(w, "list rubric posts", err)
+		return
+	}
+	if !found {
+		p.notFound(w, r)
+		return
+	}
 	p.render(w, r, http.StatusOK, tplRubric, d)
 }
 
@@ -800,7 +849,6 @@ func (p *Plugin) showPublished(w http.ResponseWriter, r *http.Request, kind, slu
 	desc := excerpt(lead, 160)
 	var itemRubric *rubricRef
 	var coverHTML template.HTML
-	var preload string
 	var readMin int
 	var related []listEntry
 
@@ -810,13 +858,12 @@ func (p *Plugin) showPublished(w http.ResponseWriter, r *http.Request, kind, slu
 			desc = strings.TrimSpace(it.Dek)
 		}
 		if it.CoverMedia != "" && coverRe.MatchString(it.CoverMedia) {
-			og = "/media/" + it.CoverMedia
-			preload = og
 			alt := it.CoverCaption
 			if alt == "" {
 				alt = it.Title
 			}
 			coverHTML = p.coverHTML(ctx, it.CoverMedia, alt, true)
+			og = ogVariant(coverHTML, "/media/"+it.CoverMedia)
 		}
 		readMin = readingMinutes(body)
 		if it.RubricID != nil {
@@ -852,7 +899,7 @@ func (p *Plugin) showPublished(w http.ResponseWriter, r *http.Request, kind, slu
 	}
 	byline, bylineOK := p.publicBylineChecked(ctx, &it)
 	d := pageData{
-		PageTitle: it.Title, Description: desc, Path: path, OGType: ogType, OGImage: og, PreloadImage: preload,
+		PageTitle: it.Title, Description: desc, Path: path, OGType: ogType, OGImage: og,
 		Item: &it, ItemRubric: itemRubric, CurrentRubric: curRubric, CoverHTML: coverHTML,
 		Byline: byline, Body: template.HTML(body), ReadMin: readMin,
 		PublishedISO: pubISO, PublishedText: pubText, Related: related,

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"html/template"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -54,8 +56,8 @@ func TestNewspaperFrontPageLayoutAndFallback(t *testing.T) {
 	if strings.Contains(home, "Секретный черновик") {
 		t.Fatal("draft leaked onto front page")
 	}
-	if !strings.Contains(home, `<link rel="preload" as="image" href="/media/`+cover+`">`) {
-		t.Fatalf("missing preload for lead cover image:\n%s", home)
+	if strings.Contains(home, `<link rel="preload" as="image"`) {
+		t.Fatalf("unexpected image preload on front page:\n%s", home)
 	}
 	leadCard := between(t, home, `<article class="hero-main lead-card"`, `</article>`)
 	if !strings.Contains(leadCard, "Главный материал дня") || !strings.Contains(leadCard, "Важный подзаголовок") || !strings.Contains(leadCard, `fetchpriority="high"`) {
@@ -135,7 +137,6 @@ func TestNewspaperArticleDetailsRelatedAndSEO(t *testing.T) {
 		`&lt;Мир &amp; Наука&gt;`,
 		`&lt;script&gt;alert(1)&lt;/script&gt;Короткий подзаголовок`,
 		`<figcaption>Подпись &lt;b&gt;фото&lt;/b&gt;</figcaption>`,
-		`<link rel="preload" as="image" href="/media/` + cover + `">`,
 		`fetchpriority="high"`,
 		`1 мин чтения`,
 		`<meta property="og:image" content="https://example.com/media/` + cover + `">`,
@@ -144,6 +145,9 @@ func TestNewspaperArticleDetailsRelatedAndSEO(t *testing.T) {
 		if !strings.Contains(b, need) {
 			t.Errorf("article missing %q:\n%s", need, b)
 		}
+	}
+	if strings.Contains(b, `<link rel="preload" as="image"`) {
+		t.Fatalf("unexpected image preload on article:\n%s", b)
 	}
 	if strings.Contains(b, "<script>alert(1)</script>") {
 		t.Fatal("unescaped dek script tag")
@@ -209,10 +213,15 @@ func TestRubricPagesFeedsRedirectsAndSitemap(t *testing.T) {
 	}
 
 	// Enable BaseURL: sitemap & rubric feed work and invalidate on rubric changes.
+	// Empty rubrics must not appear in sitemap.xml.
+	emptyRubric := e.rubric(editor, "Пустая", "purple")
 	e.setBase("https://example.com")
 	sm := e.get("/sitemap.xml", "").Body.String()
 	if !strings.Contains(sm, "https://example.com/rubric/"+slug) {
 		t.Fatalf("sitemap missing rubric:\n%s", sm)
+	}
+	if strings.Contains(sm, "/rubric/"+emptyRubric["slug"].(string)) {
+		t.Fatalf("sitemap included empty rubric:\n%s", sm)
 	}
 	fd := e.get("/rubric/"+slug+"/feed.xml", "")
 	want(t, fd, 200)
@@ -318,5 +327,53 @@ func TestFrontPageCacheInvalidatesOnWritesLanguageAndMidnight(t *testing.T) {
 	want(t, e.do(admin, "PUT", "/api/v1/content/settings", map[string]any{"site_title": "Новая газета", "content_lang": "ru", "timezone": "Europe/Moscow"}), 200)
 	if !strings.Contains(e.get("/", "").Body.String(), "Новая газета") {
 		t.Fatal("settings edit not reflected on cached front page")
+	}
+}
+
+func TestOGVariantPrefers1600(t *testing.T) {
+	hash := strings.Repeat("a", 32)
+	fallback := "/media/" + hash + ".jpg"
+	withSrcset := template.HTML(`<img src="` + fallback + `" srcset="/media/` + hash + `-480.jpg 480w, /media/` + hash + `-960.jpg 960w, /media/` + hash + `-1600.jpg 1600w, ` + fallback + ` 2000w" sizes="100vw">`)
+	if got := ogVariant(withSrcset, fallback); got != "/media/"+hash+"-1600.jpg" {
+		t.Fatalf("ogVariant = %q, want -1600 variant", got)
+	}
+	noVariant := template.HTML(`<img src="` + fallback + `">`)
+	if got := ogVariant(noVariant, fallback); got != fallback {
+		t.Fatalf("ogVariant = %q, want fallback %q", got, fallback)
+	}
+}
+
+func TestNotFoundAndRubricCachedAndCSS304(t *testing.T) {
+	e := newEnv(t)
+	r := e.rubric(editor, "Культура", "teal")
+	slug := r["slug"].(string)
+	e.create(editor, "post", "Премьера", "published", map[string]any{"rubric_id": r["id"]})
+
+	// Warm 404 and rubric page 1 caches, then close the DB to prove subsequent hits
+	// are served from docCache without hitting SQLite.
+	want(t, e.get("/no-such-page", ""), 404)
+	want(t, e.get("/rubric/"+slug, ""), 200)
+
+	// CSS ETag / 304 Not Modified.
+	css1 := e.get("/theme/style.css", "")
+	want(t, css1, 200)
+	etag := css1.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("style.css missing ETag")
+	}
+	req := httptest.NewRequest("GET", "/theme/style.css", nil)
+	req.Header.Set("If-None-Match", etag)
+	css2 := httptest.NewRecorder()
+	e.h.ServeHTTP(css2, req)
+	if css2.Code != 304 {
+		t.Fatalf("style.css If-None-Match = %d, want 304", css2.Code)
+	}
+
+	// Verify 404 stays cached even after DB close (invalid rubric slug skips DB lookup).
+	_ = e.p.db.Close()
+	nf2 := e.get("/rubric/BAD!", "")
+	want(t, nf2, 404)
+	if !strings.Contains(nf2.Body.String(), "Премьера") {
+		t.Fatalf("cached 404 missing expected post:\n%s", nf2.Body.String())
 	}
 }

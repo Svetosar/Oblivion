@@ -166,7 +166,10 @@ func (p *Plugin) handleSitemap(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		rRows, err := p.db.QueryContext(r.Context(), `SELECT slug FROM content_rubrics ORDER BY position, id`)
+		rRows, err := p.db.QueryContext(r.Context(),
+			`SELECT slug FROM content_rubrics
+			 WHERE EXISTS (SELECT 1 FROM content_items WHERE rubric_id = content_rubrics.id AND status = 'published' AND kind = 'post')
+			 ORDER BY position, id`)
 		if err != nil {
 			return nil, err
 		}

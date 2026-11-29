@@ -260,7 +260,6 @@ func TestWholeSystem(t *testing.T) {
 	coverPage := string(coverPageB)
 	for _, need := range []string{
 		`<meta property="og:image" content="https://example.com` + media.URL + `">`,
-		`<link rel="preload" as="image" href="` + media.URL + `">`,
 		`width="1200" height="800"`, `srcset="` + strings.TrimSuffix(media.URL, ".png") + `-480.png 480w`, `decoding="async" fetchpriority="high"`,
 		`"articleSection":"Наука"`, `"@type":"NewsArticle"`,
 		`<figcaption>Фото архива</figcaption>`,
@@ -268,6 +267,9 @@ func TestWholeSystem(t *testing.T) {
 		if !strings.Contains(coverPage, need) {
 			t.Errorf("cover post lacks %q:\n%s", need, coverPage)
 		}
+	}
+	if strings.Contains(coverPage, `<link rel="preload" as="image"`) {
+		t.Errorf("cover post has unexpected image preload:\n%s", coverPage)
 	}
 
 	// 4. The image itself, the machine-readable surfaces, and what must not exist.
