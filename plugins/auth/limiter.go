@@ -125,6 +125,16 @@ func (l *limiter) reset(key string) {
 	delete(l.entries, key)
 }
 
+func (l *limiter) failsCount(key string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.entries[key]
+	if e == nil || l.now().Sub(e.last) > l.window {
+		return 0
+	}
+	return e.fails
+}
+
 // evict keeps the table strictly below max. Stale entries go first; if that is
 // not enough, the oldest-touched 10% are dropped even when locked out. Dropping
 // a lockout lets an attacker holding >max distinct source networks retry sooner,

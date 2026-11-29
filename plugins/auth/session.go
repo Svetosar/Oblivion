@@ -145,7 +145,10 @@ func isSafeMethod(m string) bool {
 
 // csrfExempt: routes that run before a session exists.
 func csrfExempt(path string) bool {
-	return path == "/api/v1/auth/login" || path == "/api/v1/auth/setup"
+	return path == "/api/v1/auth/login" ||
+		path == "/api/v1/auth/setup" ||
+		path == "/api/v1/auth/challenge" ||
+		strings.HasPrefix(path, "/api/v1/auth/captcha/")
 }
 
 // Authenticate implements sdk.Identity.

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -19,6 +20,7 @@ import (
 	"net/textproto"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -429,7 +431,40 @@ func TestKernelPluginEndpointsAndDisabledContent(t *testing.T) {
 	// Author gets 200 on /kernel/active, 403 on /kernel/plugins and PUT.
 	_, _ = do("POST", "/api/v1/auth/logout", nil)
 	csrf = ""
-	st, b = do("POST", "/api/v1/auth/login", map[string]string{"username": "writer", "password": "a very long password"})
+	_, cb := do("GET", "/api/v1/auth/challenge", nil)
+	var ch struct {
+		Salt       string `json:"salt"`
+		Difficulty int    `json:"difficulty"`
+		Exp        int64  `json:"exp"`
+		Sig        string `json:"sig"`
+	}
+	_ = json.Unmarshal(cb, &ch)
+	var nonce uint64
+	for ; ; nonce++ {
+		sum := sha256.Sum256([]byte(ch.Salt + ":" + strconv.FormatUint(nonce, 10)))
+		zeros := 0
+		for _, by := range sum {
+			if by == 0 {
+				zeros += 8
+				continue
+			}
+			for bit := 7; bit >= 0 && by&(1<<bit) == 0; bit-- {
+				zeros++
+			}
+			break
+		}
+		if zeros >= ch.Difficulty {
+			break
+		}
+	}
+	st, b = do("POST", "/api/v1/auth/login", map[string]any{
+		"username": "writer",
+		"password": "a very long password",
+		"form_ms":  1200,
+		"challenge": map[string]any{
+			"salt": ch.Salt, "nonce": nonce, "exp": ch.Exp, "difficulty": ch.Difficulty, "sig": ch.Sig,
+		},
+	})
 	if st != 200 {
 		t.Fatalf("author login = %d: %s", st, b)
 	}

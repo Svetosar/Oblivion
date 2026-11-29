@@ -44,6 +44,9 @@ func (p *Plugin) registerRoutes() error {
 	}{
 		{"GET /setup", p.handleSetupStatus},
 		{"POST /setup", p.handleSetup},
+		{"GET /challenge", p.handleChallenge},
+		{"GET /captcha/{id}/bg.png", p.handleCaptchaBG},
+		{"GET /captcha/{id}/piece.png", p.handleCaptchaPiece},
 		{"POST /login", p.handleLogin},
 		{"POST /logout", p.handleLogout},
 		{"GET /me", p.handleMe},
@@ -272,18 +275,49 @@ func (p *Plugin) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
+		Username  string         `json:"username"`
+		Password  string         `json:"password"`
+		Website   string         `json:"website"` // honeypot; must stay empty
+		FormMS    int64          `json:"form_ms"` // elapsed ms since form render
+		Challenge *powSubmission `json:"challenge"`
+		Puzzle    *puzzleAnswer  `json:"puzzle"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
+	now := p.now()
 	ik, uk := ipKey(p.clientIP(r)), userKey(in.Username)
+	needPuzzle := p.puzzleRequired(ik, now) || in.Website != "" || (in.FormMS > 0 && in.FormMS < 300)
 	att := p.begin(w, r, ik, uk)
 	if att == nil {
 		return
 	}
 	defer att.finish()
+
+	if in.Website != "" {
+		att.failed()
+		p.spray.recordFail(now)
+		writeErr(w, http.StatusForbidden, "puzzle_required")
+		return
+	}
+	if !p.verifyPoW(in.Challenge, now) {
+		att.failed()
+		writeErr(w, http.StatusBadRequest, "invalid or expired challenge")
+		return
+	}
+	if needPuzzle {
+		if in.Puzzle == nil {
+			att.failed()
+			writeErr(w, http.StatusForbidden, "puzzle_required")
+			return
+		}
+		if !p.puzzles.verify(in.Puzzle.ID, in.Puzzle.X, in.Puzzle.Trail, now) {
+			att.failed()
+			writeErr(w, http.StatusForbidden, "puzzle_failed")
+			return
+		}
+	}
+
 	u, err := p.findUser(r, in.Username)
 	if err != nil {
 		p.internalErr(w, "find user", err)
@@ -303,6 +337,9 @@ func (p *Plugin) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if u == nil || !ok || u.disabled {
 		att.failed()
+		if cnt, spike := p.spray.recordFail(now); spike {
+			p.h.Log().Warn("auth: high sign-in failure rate, raising challenge difficulty", "fails_5m", cnt)
+		}
 		p.emit(r.Context(), "auth.login_failed", map[string]any{"username": in.Username})
 		writeErr(w, http.StatusUnauthorized, "invalid username or password")
 		return

@@ -164,7 +164,7 @@ func TestAdminChangesAreVisibleToTheRunningServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := e.client("192.0.2.7")
-	w := c.do("POST", "/login", map[string]string{"username": "carol", "password": "correct horse battery"})
+	w := c.login("carol", "correct horse battery")
 	want(t, w, 200)
 	c.csrf = decodeBody(t, w)["csrf"].(string)
 	want(t, c.do("GET", "/me", nil), 200)
@@ -173,11 +173,11 @@ func TestAdminChangesAreVisibleToTheRunningServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	want(t, c.do("GET", "/me", nil), 401) // the old session is gone
-	want(t, e.client("192.0.2.7").do("POST", "/login", map[string]string{"username": "carol", "password": "correct horse battery"}), 401)
-	want(t, e.client("192.0.2.7").do("POST", "/login", map[string]string{"username": "carol", "password": "a different long password"}), 200)
+	want(t, e.client("192.0.2.7").login("carol", "correct horse battery"), 401)
+	want(t, e.client("192.0.2.7").login("carol", "a different long password"), 200)
 
 	if err := adm.SetDisabled(ctx, "carol", true); err != nil {
 		t.Fatal(err)
 	}
-	want(t, e.client("192.0.2.7").do("POST", "/login", map[string]string{"username": "carol", "password": "a different long password"}), 401)
+	want(t, e.client("192.0.2.7").login("carol", "a different long password"), 401)
 }

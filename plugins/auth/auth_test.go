@@ -5,6 +5,7 @@ package auth
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -114,8 +116,63 @@ func want(t *testing.T, w *httptest.ResponseRecorder, code int) {
 	}
 }
 
+func solvePoWChallenge(salt string, diff int) uint64 {
+	for nonce := uint64(0); ; nonce++ {
+		sum := sha256.Sum256([]byte(salt + ":" + strconv.FormatUint(nonce, 10)))
+		if leadingZeroBits(sum) >= diff {
+			return nonce
+		}
+	}
+}
+
+func humanTrail(targetX, y int) []trailPoint {
+	return []trailPoint{
+		{T: 0, X: 0, Y: y},
+		{T: 70, X: targetX / 4, Y: y + 1},
+		{T: 160, X: targetX * 2 / 3, Y: y + 2},
+		{T: 260, X: targetX - 2, Y: y + 1},
+		{T: 360, X: targetX, Y: y},
+	}
+}
+
+func (c *client) loginBody(user, pw string) map[string]any {
+	cw := c.do("GET", "/challenge", nil)
+	if cw.Code != 200 {
+		c.e.t.Fatalf("GET /challenge = %d: %s", cw.Code, cw.Body.String())
+	}
+	var ch challengeResponse
+	if err := json.Unmarshal(cw.Body.Bytes(), &ch); err != nil {
+		c.e.t.Fatal(err)
+	}
+	body := map[string]any{
+		"username": user,
+		"password": pw,
+		"form_ms":  int64(1200),
+		"challenge": powSubmission{
+			Salt:       ch.Salt,
+			Nonce:      solvePoWChallenge(ch.Salt, ch.Difficulty),
+			Exp:        ch.Exp,
+			Difficulty: ch.Difficulty,
+			Sig:        ch.Sig,
+		},
+	}
+	if ch.PuzzleRequired {
+		c.e.p.puzzles.mu.Lock()
+		ent := c.e.p.puzzles.items[ch.PuzzleID]
+		c.e.p.puzzles.mu.Unlock()
+		if ent != nil {
+			body["puzzle"] = puzzleAnswer{
+				ID:    ch.PuzzleID,
+				X:     ent.targetX,
+				Trail: humanTrail(ent.targetX, ent.targetY),
+			}
+		}
+	}
+	return body
+}
+
 func (c *client) login(user, pw string) *httptest.ResponseRecorder {
-	w := c.do("POST", "/login", map[string]string{"username": user, "password": pw})
+	w := c.do("POST", "/login", c.loginBody(user, pw))
 	if w.Code == 200 {
 		c.csrf = decodeBody(c.e.t, w)["csrf"].(string)
 	}
@@ -222,8 +279,8 @@ func TestLoginLogout(t *testing.T) {
 	e.setupAdmin()
 
 	c := e.client("192.0.2.2")
-	bad := c.do("POST", "/login", map[string]string{"username": "admin", "password": "nope-nope-nope"})
-	unknown := c.do("POST", "/login", map[string]string{"username": "ghost", "password": "nope-nope-nope"})
+	bad := c.login("admin", "nope-nope-nope")
+	unknown := c.login("ghost", "nope-nope-nope")
 	want(t, bad, 401)
 	want(t, unknown, 401)
 	if bad.Body.String() != unknown.Body.String() {
@@ -427,8 +484,8 @@ func TestIPLockout(t *testing.T) {
 	e.setupAdmin()
 	c := e.client("198.51.100.1")
 	var last *httptest.ResponseRecorder
-	for i := 0; i < 12; i++ { // 10 free failures, the 11th triggers the lockout, the 12th is refused
-		last = c.do("POST", "/login", map[string]string{"username": fmt.Sprintf("user%d", i), "password": "wrong-wrong-wrong"})
+	for i := 0; i < 7; i++ { // 5 free failures, the 6th triggers the lockout, the 7th is refused
+		last = c.login(fmt.Sprintf("user%d", i), "wrong-wrong-wrong")
 	}
 	want(t, last, 429)
 	if last.Header().Get("Retry-After") == "" {
@@ -449,9 +506,9 @@ func TestIPv6RotationWithinSlash64IsLimited(t *testing.T) {
 	e := newEnv(t)
 	e.setupAdmin()
 	var last *httptest.ResponseRecorder
-	for i := 0; i < 12; i++ {
-		c := e.client(fmt.Sprintf("2001:db8:1:2::%x", i+1)) // 12 addresses, same /64
-		last = c.do("POST", "/login", map[string]string{"username": fmt.Sprintf("u%d", i), "password": "wrong-wrong-wrong"})
+	for i := 0; i < 7; i++ {
+		c := e.client(fmt.Sprintf("2001:db8:1:2::%x", i+1)) // 7 addresses, same /64
+		last = c.login(fmt.Sprintf("u%d", i), "wrong-wrong-wrong")
 	}
 	want(t, last, 429)
 	want(t, e.client("2001:db8:1:3::1").login("admin", adminPW), 200) // different /64
@@ -460,13 +517,13 @@ func TestIPv6RotationWithinSlash64IsLimited(t *testing.T) {
 func TestUsernameThrottleAcrossManyIPs(t *testing.T) {
 	e := newEnv(t)
 	e.setupAdmin()
-	// 20 free failures from 20 different networks, then the account slows down for everyone.
-	for i := 0; i < 20; i++ {
+	// 10 free failures from 10 different networks, then the account slows down for everyone.
+	for i := 0; i < 10; i++ {
 		c := e.client(fmt.Sprintf("203.0.113.%d", i+1))
-		want(t, c.do("POST", "/login", map[string]string{"username": "admin", "password": "wrong-wrong-wrong"}), 401)
+		want(t, c.login("admin", "wrong-wrong-wrong"), 401)
 	}
 	c := e.client("203.0.113.200")
-	want(t, c.do("POST", "/login", map[string]string{"username": "admin", "password": "wrong-wrong-wrong"}), 401) // 21st failure sets 1s lock
+	want(t, c.login("admin", "wrong-wrong-wrong"), 401) // 11th failure sets 2s lock
 	want(t, c.login("admin", adminPW), 429)
 	e.now = e.now.Add(3 * time.Second)
 	want(t, c.login("admin", adminPW), 200)
@@ -602,7 +659,7 @@ func TestLoginAnswers503WhenHashingIsSaturated(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	c := e.client("192.0.2.77")
-	w := c.do("POST", "/login", map[string]string{"username": "admin", "password": adminPW})
+	w := c.login("admin", adminPW)
 	want(t, w, 503)
 	if w.Header().Get("Retry-After") == "" {
 		t.Fatal("503 without Retry-After")
@@ -710,7 +767,7 @@ func TestParallelWrongLoginsAreBounded(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			w := e.client("192.0.2.50").do("POST", "/login", map[string]string{"username": "admin", "password": "wrong password"})
+			w := e.client("192.0.2.50").login("admin", "wrong password")
 			if w.Code == 401 {
 				unauthorized.Add(1)
 			} else {
@@ -719,8 +776,8 @@ func TestParallelWrongLoginsAreBounded(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if n := unauthorized.Load(); n > 11 {
-		t.Fatalf("%d guesses were evaluated from one network, limit is 11", n)
+	if n := unauthorized.Load(); n > 6 {
+		t.Fatalf("%d guesses were evaluated from one network, limit is 6", n)
 	}
 }
 
@@ -731,13 +788,13 @@ func TestOneNetworkCannotOccupyAllHashSlots(t *testing.T) {
 	if !e.p.inflight.enter(ik) { // a check from this network is already running
 		t.Fatal("enter")
 	}
-	w := e.client("192.0.2.60").do("POST", "/login", map[string]string{"username": "admin", "password": adminPW})
+	w := e.client("192.0.2.60").login("admin", adminPW)
 	want(t, w, 429)
 	if d := e.p.ipLimit.check(ik); d != 0 || len(e.p.ipLimit.entries) != 0 && e.p.ipLimit.entries[ik] != nil {
 		t.Fatalf("a rejected parallel request must leave no trace in the limiter (wait %v)", d)
 	}
 	// Another network is not affected.
-	want(t, e.client("192.0.2.61").do("POST", "/login", map[string]string{"username": "admin", "password": adminPW}), 200)
+	want(t, e.client("192.0.2.61").login("admin", adminPW), 200)
 	e.p.inflight.leave(ik)
-	want(t, e.client("192.0.2.60").do("POST", "/login", map[string]string{"username": "admin", "password": adminPW}), 200)
+	want(t, e.client("192.0.2.60").login("admin", adminPW), 200)
 }

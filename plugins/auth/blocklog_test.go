@@ -10,7 +10,7 @@ import (
 )
 
 func failLogin(c *client, user, pw string) int {
-	return c.do("POST", "/login", map[string]string{"username": user, "password": pw}).Code
+	return c.login(user, pw).Code
 }
 
 // An operator (or fail2ban) needs to see who gets blocked: one line when the

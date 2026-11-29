@@ -32,6 +32,11 @@ type Plugin struct {
 	inflight  flights  // password checks currently running, per client network
 	accounts  accountSet
 
+	powSecret  []byte
+	challenges challengeStore
+	puzzles    puzzleStore
+	spray      sprayTracker
+
 	stop context.CancelFunc // stops the session cleanup loop
 
 	mu           sync.Mutex
@@ -41,12 +46,17 @@ type Plugin struct {
 }
 
 func New() *Plugin {
+	secret, err := newPoWSecret()
+	if err != nil {
+		panic(err)
+	}
 	p := &Plugin{
 		now:     time.Now,
-		ipLimit: newLimiter(10, 30*time.Second, 15*time.Minute, 15*time.Minute),
+		ipLimit: newLimiter(5, 30*time.Second, 15*time.Minute, 15*time.Minute),
 		// Deliberately mild: a hard lock here would let anyone lock the admin out.
-		// After 20 failures: 1s, 2s, 4s ... capped at 2 minutes.
-		userLimit: newLimiter(20, time.Second, 2*time.Minute, 15*time.Minute),
+		// After 10 failures: 2s, 4s, 8s ... capped at 2 minutes.
+		userLimit: newLimiter(10, 2*time.Second, 2*time.Minute, 15*time.Minute),
+		powSecret: secret,
 	}
 	// One clock for everything, so tests can move time.
 	clock := func() time.Time { return p.now() }
