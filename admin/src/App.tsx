@@ -8,6 +8,7 @@ import { MediaPage } from "./Media";
 import { UsersPage } from "./Users";
 import { Account } from "./Account";
 import { SettingsPage } from "./Settings";
+import { PluginsPage } from "./Plugins";
 import { Icon, type IconName } from "./icons";
 import { ConfirmProvider, ToastProvider } from "./ui";
 
@@ -113,6 +114,7 @@ function Shell({ session, onLogout, onMeUpdate }: { session: Session; onLogout: 
   const [editorKind, setEditorKind] = useState<"post" | "page" | null>(null);
   const [menu, setMenu] = useState(false); // the drawer on a phone
   const [siteTitle, setSiteTitle] = useState("");
+  const [activePlugins, setActivePlugins] = useState<string[] | null>(null);
   const [path] = hash.split("?");
   const parts = path.split("/").filter(Boolean);
 
@@ -120,12 +122,22 @@ function Shell({ session, onLogout, onMeUpdate }: { session: Session; onLogout: 
   useEffect(() => setMenu(false), [hash]);
 
   useEffect(() => {
-    if (!can(me, "content.read")) return;
+    api<{ active: string[] }>("GET", "/kernel/active").then(
+      (r) => setActivePlugins(r.active ?? []),
+      () => setActivePlugins(["auth", "content", "media"]),
+    );
+  }, []);
+
+  const contentActive = activePlugins !== null && activePlugins.includes("content");
+  const mediaActive = activePlugins !== null && activePlugins.includes("media");
+
+  useEffect(() => {
+    if (!contentActive || !can(me, "content.read")) return;
     api<SiteSettings>("GET", "/content/settings").then(
       (s) => setSiteTitle(s.site_title ?? ""),
       () => {},
     );
-  }, [me]);
+  }, [me, contentActive]);
 
   const logout = async () => {
     if (!mayLeave()) return;
@@ -138,22 +150,35 @@ function Shell({ session, onLogout, onMeUpdate }: { session: Session; onLogout: 
     }
   };
 
+  const disabledPlug = (name: string) => (
+    <div className="info" role="status">
+      Плагин «{name}» отключён.{can(me, "*") ? " Его можно включить в разделе «Плагины» и перезапустить сервер." : ""}
+    </div>
+  );
+
   let page;
   switch (parts[0]) {
     case "content":
-      page = parts[1] ? <ContentEditor key={hash} me={me} idOrNew={parts[1]} query={hash.split("?")[1] ?? ""} onKind={setEditorKind} /> : <ContentList me={me} query={hash.split("?")[1] ?? ""} />;
+      page = !contentActive
+        ? disabledPlug("Контент")
+        : parts[1]
+          ? <ContentEditor key={hash} me={me} idOrNew={parts[1]} query={hash.split("?")[1] ?? ""} onKind={setEditorKind} mediaActive={mediaActive} />
+          : <ContentList me={me} query={hash.split("?")[1] ?? ""} />;
       break;
     case "rubrics":
-      page = can(me, "content.read") ? <RubricsPage me={me} /> : <p className="error">Нет доступа.</p>;
+      page = !contentActive ? disabledPlug("Контент") : can(me, "content.read") ? <RubricsPage me={me} /> : <p className="error">Нет доступа.</p>;
       break;
     case "media":
-      page = <MediaPage me={me} />;
+      page = !mediaActive ? disabledPlug("Медиа") : <MediaPage me={me} />;
       break;
     case "users":
       page = can(me, "users.manage") ? <UsersPage me={me} /> : <p className="error">Нет доступа.</p>;
       break;
     case "settings":
-      page = can(me, "content.settings") ? <SettingsPage onSiteTitle={setSiteTitle} /> : <p className="error">Нет доступа.</p>;
+      page = !contentActive ? disabledPlug("Контент") : can(me, "content.settings") ? <SettingsPage onSiteTitle={setSiteTitle} /> : <p className="error">Нет доступа.</p>;
+      break;
+    case "plugins":
+      page = can(me, "*") ? <PluginsPage /> : <p className="error">Нет доступа.</p>;
       break;
     case "account":
       page = <Account me={me} onMeUpdate={onMeUpdate} />;
@@ -165,15 +190,19 @@ function Shell({ session, onLogout, onMeUpdate }: { session: Session; onLogout: 
             <h1>Здравствуйте, {me.username}</h1>
           </div>
           <p className="muted">Роль: {ROLE_RU[me.role] ?? me.role}</p>
-          <div className="row" style={{ justifyContent: "flex-start" }}>
-            <a className="button primary" href="#/content/new?kind=post">
-              <Icon name="plus" small />
-              Написать материал
-            </a>
-            <a className="button" href="#/content/new?kind=page">
-              Создать страницу
-            </a>
-          </div>
+          {contentActive ? (
+            <div className="row" style={{ justifyContent: "flex-start" }}>
+              <a className="button primary" href="#/content/new?kind=post">
+                <Icon name="plus" small />
+                Написать материал
+              </a>
+              <a className="button" href="#/content/new?kind=page">
+                Создать страницу
+              </a>
+            </div>
+          ) : (
+            activePlugins !== null && <p className="muted">Плагин контента отключён.</p>
+          )}
         </>
       );
   }
@@ -205,12 +234,13 @@ function Shell({ session, onLogout, onMeUpdate }: { session: Session; onLogout: 
           {brandTitle}
         </a>
         <nav className="navs" aria-label="Разделы">
-          {link("/content?kind=post", "Материалы", "doc", kindNow === "post")}
-          {link("/content?kind=page", "Страницы", "page", kindNow === "page")}
-          {can(me, "content.read") && link("/rubrics", "Рубрики", "tag", parts[0] === "rubrics")}
-          {link("/media", "Медиа", "image", parts[0] === "media")}
+          {contentActive && link("/content?kind=post", "Материалы", "doc", kindNow === "post")}
+          {contentActive && link("/content?kind=page", "Страницы", "page", kindNow === "page")}
+          {contentActive && can(me, "content.read") && link("/rubrics", "Рубрики", "tag", parts[0] === "rubrics")}
+          {mediaActive && link("/media", "Медиа", "image", parts[0] === "media")}
           {can(me, "users.manage") && link("/users", "Пользователи", "users", parts[0] === "users")}
-          {can(me, "content.settings") && link("/settings", "Настройки", "gear", parts[0] === "settings")}
+          {contentActive && can(me, "content.settings") && link("/settings", "Настройки", "gear", parts[0] === "settings")}
+          {can(me, "*") && link("/plugins", "Плагины", "plug", parts[0] === "plugins")}
         </nav>
         <div className="sidefoot">
           <a className="nav" href="/" target="_blank" rel="noreferrer">

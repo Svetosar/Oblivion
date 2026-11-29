@@ -108,6 +108,18 @@ export interface User {
   disabled: boolean;
   created_at: number;
 }
+export interface PluginInfo {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  capabilities: string[];
+  provides?: string[];
+  requires?: string[];
+  enabled: boolean;
+  active: boolean;
+  essential: boolean;
+}
 
 // Alt text proposed for an uploaded image: the file name without its extension.
 // It is only a start: the text stays editable in the editor.

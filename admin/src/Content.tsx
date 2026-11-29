@@ -256,7 +256,7 @@ const snapshot = (
   placement: number,
 ) => JSON.stringify([title, slug, body, status, byline, rubricId, dek, coverMedia, coverCaption, placement]);
 
-export function ContentEditor({ me, idOrNew, query, onKind }: { me: Me; idOrNew: string; query: string; onKind: (k: "post" | "page") => void }) {
+export function ContentEditor({ me, idOrNew, query, onKind, mediaActive = true }: { me: Me; idOrNew: string; query: string; onKind: (k: "post" | "page") => void; mediaActive?: boolean }) {
   const isNew = idOrNew === "new";
   const initKind = new URLSearchParams(query).get("kind") === "page" ? "page" : "post";
   const initByline = isNew && initKind === "post" ? (me.default_byline ?? "") : "";
@@ -566,13 +566,15 @@ export function ContentEditor({ me, idOrNew, query, onKind }: { me: Me; idOrNew:
               </label>
             )}
             <div className="row" style={{ margin: 0, justifyContent: "flex-start" }}>
-              <button type="button" className="sm" onClick={() => setPicker(picker === "body" ? null : "body")}>
-                <Icon name="image" small />
-                Вставить картинку
-              </button>
+              {mediaActive && (
+                <button type="button" className="sm" onClick={() => setPicker(picker === "body" ? null : "body")}>
+                  <Icon name="image" small />
+                  Вставить картинку
+                </button>
+              )}
               <span className="help">Текст пишется в Markdown</span>
             </div>
-            {picker === "body" && <MediaPicker onPick={insert} />}
+            {mediaActive && picker === "body" && <MediaPicker onPick={insert} />}
             <div className={"editor tab-" + tab}>
               <textarea ref={ta} value={body} onChange={(e) => setBody(e.target.value)} readOnly={saving} rows={22} spellCheck aria-label="Текст в Markdown" placeholder={"Начните писать " + noun + "…"} />
               {/* The HTML below was produced and sanitized by the server (goldmark + bluemonday). */}
@@ -645,36 +647,38 @@ export function ContentEditor({ me, idOrNew, query, onKind }: { me: Me; idOrNew:
                   <input value={byline} onChange={(e) => setByline(e.target.value)} readOnly={saving} pattern="[A-Za-z0-9][A-Za-z0-9 ._\-]{1,31}" maxLength={32} placeholder="Marina K." autoComplete="off" />
                   <span className="help">Латиница, цифры, пробел, точка. Пусто: автор не показывается</span>
                 </label>
-                <div className="cover-box">
-                  <div style={{ fontSize: "var(--text-sm)", fontWeight: "var(--weight-medium)" }}>Обложка</div>
-                  {coverMedia && <img className="cover-preview" src={`/media/${coverMedia}`} alt={coverCaption || title || "Обложка"} />}
-                  <div className="row" style={{ margin: 0, justifyContent: "flex-start" }}>
-                    <button type="button" className="sm" disabled={saving} onClick={() => setPicker(picker === "cover" ? null : "cover")}>
-                      <Icon name="image" small />
-                      {coverMedia ? "Заменить обложку" : "Выбрать обложку"}
-                    </button>
-                    {coverMedia && (
-                      <button
-                        type="button"
-                        className="ghost sm danger"
-                        disabled={saving}
-                        onClick={() => {
-                          setCoverMedia("");
-                          setCoverCaption("");
-                        }}
-                      >
-                        Убрать обложку
+                {mediaActive && (
+                  <div className="cover-box">
+                    <div style={{ fontSize: "var(--text-sm)", fontWeight: "var(--weight-medium)" }}>Обложка</div>
+                    {coverMedia && <img className="cover-preview" src={`/media/${coverMedia}`} alt={coverCaption || title || "Обложка"} />}
+                    <div className="row" style={{ margin: 0, justifyContent: "flex-start" }}>
+                      <button type="button" className="sm" disabled={saving} onClick={() => setPicker(picker === "cover" ? null : "cover")}>
+                        <Icon name="image" small />
+                        {coverMedia ? "Заменить обложку" : "Выбрать обложку"}
                       </button>
+                      {coverMedia && (
+                        <button
+                          type="button"
+                          className="ghost sm danger"
+                          disabled={saving}
+                          onClick={() => {
+                            setCoverMedia("");
+                            setCoverCaption("");
+                          }}
+                        >
+                          Убрать обложку
+                        </button>
+                      )}
+                    </div>
+                    {picker === "cover" && <MediaPicker onPick={pickCover} />}
+                    {coverMedia && (
+                      <label style={{ marginTop: 4 }}>
+                        Подпись к обложке
+                        <input value={coverCaption} onChange={(e) => setCoverCaption(e.target.value)} readOnly={saving} maxLength={300} placeholder="Фото: редакция" />
+                      </label>
                     )}
                   </div>
-                  {picker === "cover" && <MediaPicker onPick={pickCover} />}
-                  {coverMedia && (
-                    <label style={{ marginTop: 4 }}>
-                      Подпись к обложке
-                      <input value={coverCaption} onChange={(e) => setCoverCaption(e.target.value)} readOnly={saving} maxLength={300} placeholder="Фото: редакция" />
-                    </label>
-                  )}
-                </div>
+                )}
               </>
             )}
           </section>

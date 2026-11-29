@@ -1,10 +1,10 @@
 # Oblivion CMS (codename)
 
-A small CMS for a personal site or a blog. Go backend, React admin panel, everything is a plugin.
+A small newspaper and editorial CMS. Go backend, React admin panel, everything is a plugin.
 One static binary, SQLite, no CGO. It runs on 1 CPU and 1 GB of RAM.
 License: AGPL-3.0-or-later. Status: beta, the plugin API (`sdk/`) is unstable.
 
-The public site is in Russian. The admin panel is in English.
+The public site and admin panel are in Russian.
 
 ## Install with the helper (recommended)
 
@@ -33,6 +33,7 @@ Day-to-day commands:
 | `oblivionctl user list` / `create LOGIN admin\|editor\|author` | accounts |
 | `oblivionctl user reset-password LOGIN` | lost password; works while the server runs |
 | `oblivionctl user disable LOGIN` / `enable LOGIN` | the last active administrator cannot be disabled |
+| `oblivionctl plugin list` / `enable ID` / `disable ID` | list or toggle plugins (takes effect after restart; essential plugins cannot be disabled) |
 | `oblivionctl config show` / `set KEY=VALUE` | `SECURE_COOKIE`, `TRUSTED_PROXIES`, `LOG_LEVEL`; restarts and checks health |
 | `oblivionctl backup [FILE]` | consistent snapshot (SQLite `VACUUM INTO` plus media) as `.tar.gz` |
 | `oblivionctl restore FILE [--replace]` | restore into an empty volume; `--replace` saves the current data first |
