@@ -26,9 +26,10 @@ type limiter struct {
 }
 
 type entry struct {
-	fails int
-	last  time.Time
-	until time.Time
+	fails     int
+	last      time.Time
+	until     time.Time
+	announced bool // the current lockout has been reported once
 }
 
 func newLimiter(free int, base, cap, window time.Duration) *limiter {
@@ -52,7 +53,10 @@ func (l *limiter) check(key string) time.Duration {
 func (l *limiter) fail(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	now := l.now()
+	l.failLocked(key, l.now())
+}
+
+func (l *limiter) failLocked(key string, now time.Time) {
 	e := l.entries[key]
 	if e == nil || now.Sub(e.last) > l.window {
 		if len(l.entries) >= l.max {
@@ -69,6 +73,49 @@ func (l *limiter) fail(key string) {
 			d = l.cap
 		}
 		e.until = now.Add(d)
+		if d := e.until.Sub(now); d > 0 && e.fails == l.free+1 {
+			e.announced = false // a new lockout begins
+		}
+	}
+}
+
+// reserve atomically checks the key and, if it may proceed, counts one failure
+// in advance. Concurrent requests therefore cannot all slip past check before
+// any of them has been recorded as failed. Returns 0 when reserved, else the
+// wait. A reservation that turns out to be a success is returned with refund.
+//
+// first is true for the first refusal of a lockout, so that it can be reported
+// once instead of once per blocked request.
+func (l *limiter) reserve(key string) (wait time.Duration, first bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	if e := l.entries[key]; e != nil {
+		if d := e.until.Sub(now); d > 0 {
+			first = !e.announced
+			e.announced = true
+			return d, first
+		}
+	}
+	l.failLocked(key, now)
+	return 0, false
+}
+
+// refund takes back one reservation (the attempt did not fail). It does not
+// clear earlier failures, so a success still cannot be used to reset the counter.
+func (l *limiter) refund(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.entries[key]
+	if e == nil {
+		return
+	}
+	if e.fails--; e.fails <= 0 {
+		delete(l.entries, key)
+		return
+	}
+	if e.fails <= l.free {
+		e.until = time.Time{} // the lockout was caused by this very reservation
 	}
 }
 
@@ -76,6 +123,16 @@ func (l *limiter) reset(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.entries, key)
+}
+
+func (l *limiter) failsCount(key string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.entries[key]
+	if e == nil || l.now().Sub(e.last) > l.window {
+		return 0
+	}
+	return e.fails
 }
 
 // evict keeps the table strictly below max. Stale entries go first; if that is

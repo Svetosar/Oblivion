@@ -3,10 +3,12 @@
 package content
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -33,6 +35,18 @@ type itemView struct {
 	CreatedAt   int64  `json:"created_at"`
 	UpdatedAt   int64  `json:"updated_at"`
 	PublishedAt *int64 `json:"published_at"`
+	// Version counts saves, starting at 1. Updates must send the one they loaded.
+	Version int64 `json:"version"`
+	// Byline is the author's nickname shown on the site ("" = none). The account
+	// name (AuthorName) is for the admin only and is never published.
+	Byline string `json:"byline"`
+	// Newspaper fields. RubricID is nil for "no rubric"; Placement: 0 none, 1 the main
+	// story of the front page, 2 important (an editorial decision, see checkNewspaper).
+	RubricID     *int64 `json:"rubric_id"`
+	Dek          string `json:"dek"`
+	CoverMedia   string `json:"cover_media"`
+	CoverCaption string `json:"cover_caption"`
+	Placement    int    `json:"placement"`
 }
 
 func (p *Plugin) registerAPI() error {
@@ -46,6 +60,13 @@ func (p *Plugin) registerAPI() error {
 		{"PUT /items/{id}", p.handleUpdate},
 		{"DELETE /items/{id}", p.handleDelete},
 		{"POST /preview", p.handlePreview},
+		{"GET /rubrics", p.handleListRubrics},
+		{"POST /rubrics", p.handleCreateRubric},
+		{"PUT /rubrics/order", p.handleOrderRubrics},
+		{"PUT /rubrics/{id}", p.handleUpdateRubric},
+		{"DELETE /rubrics/{id}", p.handleDeleteRubric},
+		{"GET /settings", p.handleGetSettings},
+		{"PUT /settings", p.handlePutSettings},
 	}
 	for _, rt := range routes {
 		if err := p.h.HandleAPI(rt.pattern, rt.fn); err != nil {
@@ -75,17 +96,22 @@ func canWrite(pr *sdk.Principal, authorID int64) bool {
 
 func validKind(k string) bool { return k == "post" || k == "page" }
 
-const itemCols = `id, kind, slug, title, body_md, body_html, status, author_id, author_name, created_at, updated_at, published_at`
+const itemCols = `id, kind, slug, title, body_md, body_html, status, author_id, author_name, created_at, updated_at, published_at, version, byline, rubric_id, dek, cover_media, cover_caption, placement`
 
 type scanner interface{ Scan(dest ...any) error }
 
-func scanItem(s scanner) (itemView, error) {
+// scanItem reads itemCols; extra receives any further selected columns.
+func scanItem(s scanner, extra ...any) (itemView, error) {
 	var it itemView
-	var pub sql.NullInt64
-	err := s.Scan(&it.ID, &it.Kind, &it.Slug, &it.Title, &it.BodyMD, &it.BodyHTML, &it.Status,
-		&it.AuthorID, &it.AuthorName, &it.CreatedAt, &it.UpdatedAt, &pub)
+	var pub, rubric sql.NullInt64
+	err := s.Scan(append([]any{&it.ID, &it.Kind, &it.Slug, &it.Title, &it.BodyMD, &it.BodyHTML, &it.Status,
+		&it.AuthorID, &it.AuthorName, &it.CreatedAt, &it.UpdatedAt, &pub, &it.Version, &it.Byline,
+		&rubric, &it.Dek, &it.CoverMedia, &it.CoverCaption, &it.Placement}, extra...)...)
 	if pub.Valid {
 		it.PublishedAt = &pub.Int64
+	}
+	if rubric.Valid {
+		it.RubricID = &rubric.Int64
 	}
 	return it, err
 }
@@ -132,6 +158,23 @@ func (p *Plugin) handleList(w http.ResponseWriter, r *http.Request) {
 		}
 		where, args = append(where, "status = ?"), append(args, s)
 	}
+	if rid := q.Get("rubric_id"); rid != "" {
+		if rid == "none" {
+			where = append(where, "rubric_id IS NULL")
+		} else {
+			id, err := strconv.ParseInt(rid, 10, 64)
+			if err != nil || id <= 0 {
+				sdk.WriteError(w, http.StatusBadRequest, "invalid rubric_id")
+				return
+			}
+			where, args = append(where, "rubric_id = ?"), append(args, id)
+		}
+	}
+	search := strings.TrimSpace(q.Get("q"))
+	if utf8.RuneCountInString(search) > 100 {
+		sdk.WriteError(w, http.StatusBadRequest, "query too long")
+		return
+	}
 	limit, offset := 50, 0
 	if v, err := strconv.Atoi(q.Get("limit")); err == nil && v > 0 {
 		limit = min(v, 200)
@@ -139,27 +182,47 @@ func (p *Plugin) handleList(w http.ResponseWriter, r *http.Request) {
 	if v, err := strconv.Atoi(q.Get("offset")); err == nil && v > 0 {
 		offset = v
 	}
-	args = append(args, limit, offset)
+	querySuffix := " LIMIT ? OFFSET ?"
+	if search == "" {
+		args = append(args, limit, offset)
+	} else {
+		querySuffix = " LIMIT 5000"
+	}
 	rows, err := p.db.QueryContext(r.Context(),
-		`SELECT id, kind, slug, title, status, author_id, author_name, created_at, updated_at, published_at
-		 FROM content_items WHERE `+strings.Join(where, " AND ")+` ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`, args...)
+		`SELECT id, kind, slug, title, status, author_id, author_name, created_at, updated_at, published_at, rubric_id, placement
+		 FROM content_items WHERE `+strings.Join(where, " AND ")+` ORDER BY updated_at DESC, id DESC`+querySuffix, args...)
 	if err != nil {
 		p.internalErr(w, "list items", err)
 		return
 	}
 	defer rows.Close()
+	needle := strings.ToLower(search)
+	skipped := 0
 	out := []itemView{}
 	for rows.Next() {
 		var it itemView
-		var pub sql.NullInt64
-		if err := rows.Scan(&it.ID, &it.Kind, &it.Slug, &it.Title, &it.Status, &it.AuthorID, &it.AuthorName, &it.CreatedAt, &it.UpdatedAt, &pub); err != nil {
+		var pub, rubric sql.NullInt64
+		if err := rows.Scan(&it.ID, &it.Kind, &it.Slug, &it.Title, &it.Status, &it.AuthorID, &it.AuthorName, &it.CreatedAt, &it.UpdatedAt, &pub, &rubric, &it.Placement); err != nil {
 			p.internalErr(w, "scan item", err)
 			return
+		}
+		if needle != "" && !strings.Contains(strings.ToLower(it.Title), needle) {
+			continue
+		}
+		if needle != "" && skipped < offset {
+			skipped++
+			continue
 		}
 		if pub.Valid {
 			it.PublishedAt = &pub.Int64
 		}
+		if rubric.Valid {
+			it.RubricID = &rubric.Int64
+		}
 		out = append(out, it)
+		if needle != "" && len(out) >= limit {
+			break
+		}
 	}
 	if err := rows.Err(); err != nil {
 		p.internalErr(w, "list items", err)
@@ -194,15 +257,31 @@ func (p *Plugin) handleGet(w http.ResponseWriter, r *http.Request) {
 }
 
 type itemIn struct {
-	Title  string `json:"title"`
-	Slug   string `json:"slug"`
-	BodyMD string `json:"body_md"`
-	Status string `json:"status"`
+	Title        string `json:"title"`
+	Slug         string `json:"slug"`
+	BodyMD       string `json:"body_md"`
+	Status       string `json:"status"`
+	Byline       string `json:"byline"`
+	RubricID     *int64 `json:"rubric_id"`
+	Dek          string `json:"dek"`
+	CoverMedia   string `json:"cover_media"`
+	CoverCaption string `json:"cover_caption"`
+	Placement    int    `json:"placement"`
 }
+
+const maxDekLen = 300 // characters; also the cover caption
+
+// coverRe is the shape of a stored media file name (see the media plugin): 32 hex digits and an extension.
+var coverRe = regexp.MustCompile(`^[0-9a-f]{32}\.(?:jpg|png|gif|webp)$`)
 
 type createIn struct {
 	Kind string `json:"kind"`
 	itemIn
+}
+
+type updateIn struct {
+	itemIn
+	Version int64 `json:"version"`
 }
 
 // validate checks the fields shared by create and update.
@@ -220,7 +299,98 @@ func (in *itemIn) validate() string {
 	if in.Slug != "" && (!slugRe.MatchString(in.Slug) || len(in.Slug) > 100) {
 		return "slug may contain lowercase letters, digits and single hyphens"
 	}
+	in.Dek, in.CoverCaption = strings.TrimSpace(in.Dek), strings.TrimSpace(in.CoverCaption)
+	if utf8.RuneCountInString(in.Dek) > maxDekLen {
+		return fmt.Sprintf("dek must be at most %d characters", maxDekLen)
+	}
+	if utf8.RuneCountInString(in.CoverCaption) > maxDekLen {
+		return fmt.Sprintf("cover caption must be at most %d characters", maxDekLen)
+	}
+	if in.CoverMedia != "" && !coverRe.MatchString(in.CoverMedia) {
+		return "cover must be the file name of an uploaded image"
+	}
+	if in.Placement < 0 || in.Placement > 2 {
+		return "placement must be 0 (none), 1 (main) or 2 (important)"
+	}
 	return ""
+}
+
+// checkNewspaper checks what needs the database or the caller's rights: the rubric must exist,
+// and the front page is an editorial decision, so only someone who may publish can change an
+// article's placement (cur is nil for a new article). It answers for the client.
+func (p *Plugin) checkNewspaper(w http.ResponseWriter, r *http.Request, pr *sdk.Principal, in *itemIn, cur *itemView) bool {
+	was := 0
+	if cur != nil {
+		was = cur.Placement
+	}
+	if in.Placement != was && !pr.Can(permPublish) {
+		sdk.WriteError(w, http.StatusForbidden, "you may not change the placement on the front page")
+		return false
+	}
+	if in.RubricID != nil {
+		var one int
+		err := p.db.QueryRowContext(r.Context(), `SELECT 1 FROM content_rubrics WHERE id = ?`, *in.RubricID).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			sdk.WriteError(w, http.StatusBadRequest, "no such rubric")
+			return false
+		}
+		if err != nil {
+			p.internalErr(w, "check rubric", err)
+			return false
+		}
+	}
+	return true
+}
+
+// A nickname: Latin letters, digits, space and . _ - , 2 to 32 characters. No
+// Cyrillic, like logins and passwords: look-alike letters are the easiest way to
+// smuggle a login into a nickname.
+var bylineRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{1,31}$`)
+
+// checkByline validates the nickname and refuses anything that equals or contains
+// a login. It answers for the client and reports whether the save may go on.
+// When the account service cannot answer, the nickname is refused (503).
+func (p *Plugin) checkByline(w http.ResponseWriter, r *http.Request, byline string) bool {
+	if byline == "" {
+		return true
+	}
+	if !bylineRe.MatchString(byline) || strings.TrimSpace(byline) != byline {
+		sdk.WriteError(w, http.StatusBadRequest, "nickname: 2-32 characters, Latin letters, digits, space . _ - ; it must start with a letter or digit")
+		return false
+	}
+	taken, err := p.acc.NameTaken(r.Context(), byline)
+	if err != nil {
+		p.h.Log().Error("check nickname", "err", err)
+		sdk.WriteError(w, http.StatusServiceUnavailable, "cannot check the nickname right now, try again in a moment")
+		return false
+	}
+	if taken {
+		sdk.WriteError(w, http.StatusBadRequest, "this nickname matches a login name; pick another one")
+		return false
+	}
+	return true
+}
+
+// publicBylineChecked returns the nickname to publish and whether the account
+// lookup succeeded without error. Transient lookup errors hide the byline
+// without permitting callers to cache the error state.
+func (p *Plugin) publicBylineChecked(ctx context.Context, it *itemView) (string, bool) {
+	if it.Kind != "post" || it.Byline == "" {
+		return "", true
+	}
+	taken, err := p.acc.NameTaken(ctx, it.Byline)
+	if err != nil {
+		return "", false
+	}
+	if taken {
+		return "", true
+	}
+	return it.Byline, true
+}
+
+func (p *Plugin) publicByline(r *http.Request, it *itemView) string {
+	b, _ := p.publicBylineChecked(r.Context(), it)
+	return b
 }
 
 func reservedSlug(kind, slug string) bool { return kind == "page" && reservedPageSlugs[slug] }
@@ -250,6 +420,9 @@ func (p *Plugin) handleCreate(w http.ResponseWriter, r *http.Request) {
 		sdk.WriteError(w, http.StatusForbidden, "you may not publish")
 		return
 	}
+	if !p.checkByline(w, r, in.Byline) || !p.checkNewspaper(w, r, pr, &in.itemIn, nil) {
+		return
+	}
 	if reservedSlug(in.Kind, in.Slug) {
 		sdk.WriteError(w, http.StatusBadRequest, "this slug is reserved")
 		return
@@ -259,16 +432,20 @@ func (p *Plugin) handleCreate(w http.ResponseWriter, r *http.Request) {
 		p.internalErr(w, "render markdown", err)
 		return
 	}
+	lead, og := derive(html)
 	now := p.now().Unix()
 	var pub any
 	if in.Status == "published" {
 		pub = now
 	}
 	insert := func(slug string) (int64, error) {
+		defer p.version.Add(1)
 		res, err := p.db.ExecContext(r.Context(),
-			`INSERT INTO content_items(kind, slug, title, body_md, body_html, status, author_id, author_name, created_at, updated_at, published_at)
-			 VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-			in.Kind, slug, in.Title, in.BodyMD, html, in.Status, pr.UserID, pr.Username, now, now, pub)
+			`INSERT INTO content_items(kind, slug, title, body_md, body_html, lead, og_image, derived, status, author_id, author_name, byline, created_at, updated_at, published_at,
+			                          rubric_id, dek, cover_media, cover_caption, placement)
+			 VALUES (?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			in.Kind, slug, in.Title, in.BodyMD, html, lead, og, in.Status, pr.UserID, pr.Username, in.Byline, now, now, pub,
+			in.RubricID, in.Dek, in.CoverMedia, in.CoverCaption, in.Placement)
 		if err != nil {
 			return 0, err
 		}
@@ -278,7 +455,7 @@ func (p *Plugin) handleCreate(w http.ResponseWriter, r *http.Request) {
 	var id int64
 	if in.Slug != "" {
 		id, err = insert(in.Slug)
-		if isUnique(err) {
+		if sdk.IsUniqueViolation(err) {
 			sdk.WriteError(w, http.StatusConflict, "slug already in use")
 			return
 		}
@@ -292,11 +469,11 @@ func (p *Plugin) handleCreate(w http.ResponseWriter, r *http.Request) {
 			if i > 1 {
 				slug = base + "-" + strconv.Itoa(i)
 			}
-			if id, err = insert(slug); !isUnique(err) {
+			if id, err = insert(slug); !sdk.IsUniqueViolation(err) {
 				break
 			}
 		}
-		if isUnique(err) {
+		if sdk.IsUniqueViolation(err) {
 			sdk.WriteError(w, http.StatusConflict, "could not find a free slug; set one explicitly")
 			return
 		}
@@ -322,7 +499,7 @@ func (p *Plugin) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var in itemIn
+	var in updateIn
 	if !sdk.DecodeJSON(w, r, &in, maxJSONBytes) {
 		return
 	}
@@ -343,6 +520,15 @@ func (p *Plugin) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		sdk.WriteError(w, http.StatusBadRequest, msg)
 		return
 	}
+	if !p.checkByline(w, r, in.Byline) || !p.checkNewspaper(w, r, pr, &in.itemIn, cur) {
+		return
+	}
+	// Without the version we could not tell a stale editor from a current one,
+	// and a client that leaves it out would silently overwrite newer text.
+	if in.Version < 1 {
+		sdk.WriteError(w, http.StatusPreconditionRequired, "version is required: send the version you loaded")
+		return
+	}
 	// Touching live content (or making something live) is a publish-level act,
 	// so an author cannot bypass review by editing a published post.
 	if (cur.Status == "published" || in.Status == "published") && !pr.Can(permPublish) {
@@ -357,11 +543,16 @@ func (p *Plugin) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		sdk.WriteError(w, http.StatusBadRequest, "this slug is reserved")
 		return
 	}
+	if cur.Version != in.Version { // cheap early exit, before rendering
+		replyToLostUpdate(w, cur)
+		return
+	}
 	html, err := renderMarkdown(in.BodyMD)
 	if err != nil {
 		p.internalErr(w, "render markdown", err)
 		return
 	}
+	lead, og := derive(html)
 	now := p.now().Unix()
 	var pub any // keeps the first publication time across edits
 	if in.Status == "published" {
@@ -371,15 +562,34 @@ func (p *Plugin) handleUpdate(w http.ResponseWriter, r *http.Request) {
 			pub = now
 		}
 	}
-	_, err = p.db.ExecContext(r.Context(),
-		`UPDATE content_items SET slug=?, title=?, body_md=?, body_html=?, status=?, updated_at=?, published_at=? WHERE id=?`,
-		slug, in.Title, in.BodyMD, html, in.Status, now, pub, id)
-	if isUnique(err) {
+	// The version test and the write are ONE statement: two requests carrying the
+	// same version cannot both pass, whatever happens between load and here.
+	res, err := p.db.ExecContext(r.Context(),
+		`UPDATE content_items SET slug=?, title=?, body_md=?, body_html=?, lead=?, og_image=?, derived=1, status=?, byline=?, updated_at=?, published_at=?, version=version+1,
+		        rubric_id=?, dek=?, cover_media=?, cover_caption=?, placement=?
+		 WHERE id=? AND version=?`,
+		slug, in.Title, in.BodyMD, html, lead, og, in.Status, in.Byline, now, pub,
+		in.RubricID, in.Dek, in.CoverMedia, in.CoverCaption, in.Placement, id, in.Version)
+	p.version.Add(1) // before answering, so the next request cannot see a stale document
+	if sdk.IsUniqueViolation(err) {
 		sdk.WriteError(w, http.StatusConflict, "slug already in use")
 		return
 	}
 	if err != nil {
 		p.internalErr(w, "update item", err)
+		return
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		p.internalErr(w, "update item", err)
+		return
+	} else if n == 0 {
+		// Someone saved or deleted the item after we loaded it a moment ago.
+		now, err := p.load(r, id)
+		if err != nil {
+			p.internalErr(w, "reload item", err)
+			return
+		}
+		replyToLostUpdate(w, now)
 		return
 	}
 	it, err := p.load(r, id)
@@ -388,6 +598,19 @@ func (p *Plugin) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sdk.WriteJSON(w, http.StatusOK, it)
+}
+
+// replyToLostUpdate answers an update that must not be applied: the item changed
+// since the editor loaded it (412), or no longer exists (404). 409 stays reserved
+// for a slug that is already taken, so clients can tell the two apart.
+//
+// cur is the item as it is now; nil means it was deleted in the meantime.
+func replyToLostUpdate(w http.ResponseWriter, cur *itemView) {
+	if cur == nil {
+		sdk.WriteError(w, http.StatusNotFound, "not found")
+		return
+	}
+	sdk.WriteError(w, http.StatusPreconditionFailed, "this item was changed by someone else after you opened it")
 }
 
 func (p *Plugin) handleDelete(w http.ResponseWriter, r *http.Request) {
@@ -412,7 +635,9 @@ func (p *Plugin) handleDelete(w http.ResponseWriter, r *http.Request) {
 		sdk.WriteError(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	if _, err := p.db.ExecContext(r.Context(), `DELETE FROM content_items WHERE id = ?`, id); err != nil {
+	_, err = p.db.ExecContext(r.Context(), `DELETE FROM content_items WHERE id = ?`, id)
+	p.version.Add(1)
+	if err != nil {
 		p.internalErr(w, "delete item", err)
 		return
 	}
@@ -446,5 +671,3 @@ func (p *Plugin) handlePreview(w http.ResponseWriter, r *http.Request) {
 	}
 	sdk.WriteJSON(w, http.StatusOK, map[string]string{"html": html})
 }
-
-func isUnique(err error) bool { return err != nil && strings.Contains(err.Error(), "UNIQUE") }

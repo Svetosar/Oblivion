@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/image/webp"
 
@@ -316,12 +317,18 @@ func (fakeIdentity) Authenticate(r *http.Request) (*sdk.Principal, error) {
 }
 
 type env struct {
-	t   *testing.T
-	h   http.Handler
-	dir string
+	t      *testing.T
+	h      http.Handler
+	dir    string
+	plugin *Plugin
 }
 
 func newEnv(t *testing.T) *env {
+	t.Helper()
+	return newEnvWith(t, nil)
+}
+
+func newEnvWith(t *testing.T, tweak func(*Plugin)) *env {
 	t.Helper()
 	d, err := db.Open(context.Background(), filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -332,14 +339,18 @@ func newEnv(t *testing.T) *env {
 	m := plugins.New(slog.New(slog.NewTextHandler(io.Discard, nil)), d)
 	m.SetDataDir(dir)
 	m.Register(fakeIdentity{})
-	m.Register(New())
+	pl := New()
+	if tweak != nil {
+		tweak(pl)
+	}
+	m.Register(pl)
 	if err := m.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/api/", m.APIHandler())
 	mux.Handle("/", m.PublicHandler())
-	return &env{t: t, h: m.IdentityMiddleware(mux), dir: dir}
+	return &env{t: t, h: m.IdentityMiddleware(mux), dir: dir, plugin: pl}
 }
 
 func (e *env) req(user, method, path string, body io.Reader, ctype string) *httptest.ResponseRecorder {
@@ -501,5 +512,192 @@ func TestCleanFilename(t *testing.T) {
 		if got := cleanFilename(in); got != out {
 			t.Errorf("cleanFilename(%q) = %q, want %q", in, got, out)
 		}
+	}
+}
+
+// Phones append further JPEGs (MPF: depth map, gain map, thumbnail) after the
+// main image, each with its own EXIF and GPS. The output must end at the first EOI.
+func TestStripJPEGDropsEverythingAfterEOI(t *testing.T) {
+	main := jpegWithMetadata(t, 1)
+	second := jpegWithMetadata(t, 1)
+	out, err := strip(kJPEG, append(append(append([]byte{}, main...), second...), "TRAILING-TEXT"...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(out, []byte(gpsMarker)) || bytes.Contains(out, []byte("TRAILING")) {
+		t.Fatal("data after the first EOI survived")
+	}
+	if !bytes.HasSuffix(out, []byte{0xFF, 0xD9}) || bytes.Count(out, []byte{0xFF, 0xD8}) != 1 {
+		t.Fatal("output must be exactly one image ending at EOI")
+	}
+	if _, err := jpeg.Decode(bytes.NewReader(out)); err != nil {
+		t.Fatal(err)
+	}
+	// Appended data after a valid image, with no second image at all.
+	out, err = strip(kJPEG, append(append([]byte{}, main...), make([]byte, 1000)...))
+	if err != nil || !bytes.HasSuffix(out, []byte{0xFF, 0xD9}) {
+		t.Fatalf("zero padding: %v", err)
+	}
+}
+
+// Multi-scan (progressive) layout: tables and SOS between scans, restart
+// markers and stuffed FF 00 bytes inside entropy-coded data.
+func TestStripJPEGScanStructure(t *testing.T) {
+	seg := func(m byte, payload string) []byte {
+		s := []byte{0xFF, m, 0, byte(len(payload) + 2)}
+		return append(s, payload...)
+	}
+	cat := func(parts ...[]byte) []byte {
+		var out []byte
+		for _, p := range parts {
+			out = append(out, p...)
+		}
+		return out
+	}
+	scan1 := []byte{0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56, 0xFF, 0xFF, 0x00, 0x78}
+	in := cat([]byte{0xFF, 0xD8}, seg(0xE0, "JFIF\x00"), seg(0xFE, "comment"), seg(0xDB, "tables"),
+		seg(0xDA, "scan-header-1"), scan1, seg(0xC4, "more-tables"), seg(0xDA, "scan-header-2"), []byte{0x9A, 0xBC},
+		[]byte{0xFF, 0xD9}, []byte("GARBAGE"), seg(0xE1, "Exif\x00\x00"+gpsMarker))
+	want := cat([]byte{0xFF, 0xD8}, seg(0xE0, "JFIF\x00"), seg(0xDB, "tables"),
+		seg(0xDA, "scan-header-1"), scan1, seg(0xC4, "more-tables"), seg(0xDA, "scan-header-2"), []byte{0x9A, 0xBC},
+		[]byte{0xFF, 0xD9})
+	got, err := stripJPEG(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("got  %x\nwant %x", got, want)
+	}
+	// No EOI, or no scan at all: rejected.
+	if _, err := stripJPEG(in[:len(in)-len("GARBAGE")-len(seg(0xE1, "Exif\x00\x00"+gpsMarker))-2]); err == nil {
+		t.Fatal("JPEG without EOI accepted")
+	}
+	if _, err := stripJPEG(cat([]byte{0xFF, 0xD8}, seg(0xDB, "t"), []byte{0xFF, 0xD9})); err == nil {
+		t.Fatal("JPEG without a scan accepted")
+	}
+}
+
+func TestUploadQuota(t *testing.T) {
+	img := pngWithMetadata(t)
+	clean, _ := strip(kPNG, img)
+	e := newEnvWith(t, func(p *Plugin) { p.quota = int64(len(clean)*2 + 10) })
+	want(t, e.upload("author:3", "1.png", img), 201)
+	want(t, e.upload("author:3", "2.png", img), 201)
+	want(t, e.upload("author:3", "3.png", img), 413) // over quota
+	want(t, e.upload("author:4", "4.png", img), 201) // quotas are per uploader
+	// Deleting frees quota.
+	var items []itemView
+	w := e.req("author:3", "GET", "/api/v1/media/items", nil, "")
+	_ = json.Unmarshal(w.Body.Bytes(), &items)
+	var mine int64
+	for _, it := range items {
+		if it.UploaderID == 3 {
+			mine = it.ID
+		}
+	}
+	want(t, e.req("author:3", "DELETE", fmt.Sprintf("/api/v1/media/items/%d", mine), nil, ""), 204)
+	want(t, e.upload("author:3", "5.png", img), 201)
+}
+
+// The upload route must outlive the server-wide read timeout (slow mobile links).
+func TestUploadSurvivesShortServerReadTimeout(t *testing.T) {
+	uploadSlowly(t, func(c *http.Server) { c.ReadTimeout = 400 * time.Millisecond })
+}
+
+// The server-wide WriteTimeout counts from the moment the request headers were
+// read, so a slow upload would finish reading and then find the response write
+// already timed out: the file is stored, the client sees a broken connection and
+// uploads again. The route must extend the write deadline as well.
+func TestUploadSurvivesShortServerWriteTimeout(t *testing.T) {
+	uploadSlowly(t, func(c *http.Server) { c.WriteTimeout = 400 * time.Millisecond })
+}
+
+// uploadSlowly sends an image whose second half arrives 900 ms late to a real
+// server configured by tweak, and requires a normal 201 answer.
+func uploadSlowly(t *testing.T, tweak func(*http.Server)) {
+	t.Helper()
+	e := newEnv(t)
+	srv := httptest.NewUnstartedServer(e.h)
+	tweak(srv.Config)
+	srv.Start()
+	defer srv.Close()
+
+	body := &bytes.Buffer{}
+	mw := multipart.NewWriter(body)
+	h := textproto.MIMEHeader{}
+	h.Set("Content-Disposition", `form-data; name="file"; filename="a.png"`)
+	pw, _ := mw.CreatePart(h)
+	_, _ = pw.Write(pngWithMetadata(t))
+	_ = mw.Close()
+	data := body.Bytes()
+
+	pr, pwr := io.Pipe()
+	go func() {
+		_, _ = pwr.Write(data[:len(data)/2])
+		time.Sleep(900 * time.Millisecond) // slower than ReadTimeout
+		_, _ = pwr.Write(data[len(data)/2:])
+		_ = pwr.Close()
+	}()
+	req, _ := http.NewRequest("POST", srv.URL+"/api/v1/media/items", pr)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("X-Test-User", "author:3")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("slow upload failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 201 {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status %d: %s", resp.StatusCode, b)
+	}
+}
+
+// The first image of a page is usually the one the visitor sees at once: lazy loading it
+// delays the largest paint, so only the images after it are lazy.
+func TestHTMLFilterAddsDimensionsAndLazyLoadsAllButTheFirst(t *testing.T) {
+	e := newEnv(t)
+	it := decodeItem(t, e.upload("author:3", "a.png", pngWithMetadata(t))) // 8x6
+	in := `<p>x</p><img src="` + it.URL + `" alt="a"><img src="/media/` + strings.Repeat("0", 32) + `.png" alt="unknown"><img src="https://other.example/x.png" alt="ext"><img src="` + it.URL + `" alt="b">`
+	got, err := e.plugin.filterHTML(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := got.(string)
+	if !strings.Contains(out, `<img src="`+it.URL+`" alt="a" width="8" height="6" decoding="async">`) {
+		t.Errorf("the first image must not be lazy: %s", out)
+	}
+	if !strings.Contains(out, `<img src="`+it.URL+`" alt="b" width="8" height="6" loading="lazy" decoding="async">`) {
+		t.Errorf("later images must be lazy: %s", out)
+	}
+	if strings.Count(out, "width=") != 2 {
+		t.Errorf("unknown and external images must be left alone: %s", out)
+	}
+	// Idempotent: running the filter again changes nothing.
+	again, _ := e.plugin.filterHTML(context.Background(), out)
+	if again.(string) != out {
+		t.Errorf("filter is not idempotent: %s", again)
+	}
+	if v, _ := e.plugin.filterHTML(context.Background(), 42); v != 42 {
+		t.Error("non-string values must pass through")
+	}
+}
+
+// Unknown names are remembered briefly (no DB query per view), then retried.
+func TestDimensionsNegativeCacheExpires(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	e := newEnvWith(t, func(p *Plugin) { p.now = func() time.Time { return now } })
+	name := strings.Repeat("0", 32) + ".png"
+	if _, ok := e.plugin.dimensions(context.Background(), name); ok {
+		t.Fatal("unknown name reported as known")
+	}
+	if d, ok := e.plugin.dc.m[name]; !ok || d.miss.IsZero() {
+		t.Fatal("miss was not remembered")
+	}
+	now = now.Add(missTTL + time.Second)
+	if _, ok := e.plugin.dimensions(context.Background(), name); ok {
+		t.Fatal("a name that is still missing must stay unknown after expiry")
+	}
+	if d := e.plugin.dc.m[name]; !d.miss.After(now) {
+		t.Fatal("expired miss was not refreshed by a new lookup")
 	}
 }

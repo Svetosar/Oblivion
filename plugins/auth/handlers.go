@@ -3,6 +3,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"database/sql"
@@ -23,7 +24,10 @@ const (
 	maxBodyBytes  = 16 << 10
 )
 
-var usernameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{3,32}$`)
+var (
+	usernameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{3,32}$`)
+	bylineRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{1,31}$`)
+)
 
 type userView struct {
 	ID        int64  `json:"id"`
@@ -38,10 +42,15 @@ func (p *Plugin) registerRoutes() error {
 		pattern string
 		fn      http.HandlerFunc
 	}{
+		{"GET /setup", p.handleSetupStatus},
 		{"POST /setup", p.handleSetup},
+		{"GET /challenge", p.handleChallenge},
+		{"GET /captcha/{id}/bg.png", p.handleCaptchaBG},
+		{"GET /captcha/{id}/piece.png", p.handleCaptchaPiece},
 		{"POST /login", p.handleLogin},
 		{"POST /logout", p.handleLogout},
 		{"GET /me", p.handleMe},
+		{"PUT /profile", p.handleUpdateProfile},
 		{"POST /password", p.handlePassword},
 		{"GET /users", p.handleListUsers},
 		{"POST /users", p.handleCreateUser},
@@ -66,6 +75,19 @@ var (
 func (p *Plugin) internalErr(w http.ResponseWriter, what string, err error) {
 	p.h.Log().Error(what, "err", err)
 	writeErr(w, http.StatusInternalServerError, "internal error")
+}
+
+// hashErr answers for a failed hash/verify: overload -> 503, client gone -> nothing, else 500.
+func (p *Plugin) hashErr(w http.ResponseWriter, what string, err error) {
+	switch {
+	case errors.Is(err, errBusy):
+		w.Header().Set("Retry-After", "2")
+		writeErr(w, http.StatusServiceUnavailable, "server is busy, try again in a moment")
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		// the client is gone; there is nobody to answer
+	default:
+		p.internalErr(w, what, err)
+	}
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -129,8 +151,6 @@ func (p *Plugin) findUser(r *http.Request, username string) (*dbUser, error) {
 	return u, err
 }
 
-func isUnique(err error) bool { return err != nil && strings.Contains(err.Error(), "UNIQUE") }
-
 // ---- setup -----------------------------------------------------------------
 
 // issueSetupToken creates a fresh one-time token and logs it for the operator.
@@ -146,6 +166,14 @@ func (p *Plugin) issueSetupToken() error {
 	p.h.Log().Warn("no users exist: create the first administrator with this one-time setup token",
 		"setup_token", tok, "valid_for", setupTokenTTL.String())
 	return nil
+}
+
+// handleSetupStatus tells the admin UI whether to show the first-run screen.
+func (p *Plugin) handleSetupStatus(w http.ResponseWriter, _ *http.Request) {
+	p.mu.Lock()
+	have := p.setupToken != ""
+	p.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]bool{"available": have})
 }
 
 func (p *Plugin) handleSetup(w http.ResponseWriter, r *http.Request) {
@@ -169,7 +197,10 @@ func (p *Plugin) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ik := ipKey(p.clientIP(r))
-	if d := p.ipLimit.check(ik); d > 0 {
+	if d, first := p.ipLimit.reserve(ik); d > 0 {
+		if first {
+			p.h.Log().Warn("setup blocked", "kind", "network", "client", p.clientIP(r), "retry_after", d.String())
+		}
 		tooMany(w, d)
 		return
 	}
@@ -179,6 +210,7 @@ func (p *Plugin) handleSetup(w http.ResponseWriter, r *http.Request) {
 	match := !expired && subtle.ConstantTimeCompare([]byte(in.Token), []byte(p.setupToken)) == 1
 	p.mu.Unlock()
 	if expired {
+		p.ipLimit.refund(ik)
 		if err := p.issueSetupToken(); err != nil {
 			p.internalErr(w, "issue setup token", err)
 			return
@@ -187,10 +219,10 @@ func (p *Plugin) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !match {
-		p.ipLimit.fail(ik)
 		writeErr(w, http.StatusUnauthorized, "invalid setup token")
 		return
 	}
+	p.ipLimit.refund(ik)
 	if !usernameRe.MatchString(in.Username) {
 		writeErr(w, http.StatusBadRequest, "username must be 3-32 characters: letters, digits, . _ -")
 		return
@@ -199,9 +231,9 @@ func (p *Plugin) handleSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	hash, err := hashPassword(in.Password)
+	hash, err := hashPassword(r.Context(), in.Password)
 	if err != nil {
-		p.internalErr(w, "hash password", err)
+		p.hashErr(w, "hash password", err)
 		return
 	}
 	// Atomic: succeeds only while the table is empty, so two racing setups
@@ -218,6 +250,7 @@ func (p *Plugin) handleSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "setup already completed")
 		return
 	}
+	p.accounts.invalidate()
 	p.mu.Lock()
 	p.setupToken = ""
 	p.mu.Unlock()
@@ -242,17 +275,49 @@ func (p *Plugin) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
+		Username  string         `json:"username"`
+		Password  string         `json:"password"`
+		Website   string         `json:"website"` // honeypot; must stay empty
+		FormMS    int64          `json:"form_ms"` // elapsed ms since form render
+		Challenge *powSubmission `json:"challenge"`
+		Puzzle    *puzzleAnswer  `json:"puzzle"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
+	now := p.now()
 	ik, uk := ipKey(p.clientIP(r)), userKey(in.Username)
-	if d := max(p.ipLimit.check(ik), p.userLimit.check(uk)); d > 0 {
-		tooMany(w, d)
+	needPuzzle := p.puzzleRequired(ik, now) || in.Website != "" || (in.FormMS > 0 && in.FormMS < 300)
+	att := p.begin(w, r, ik, uk)
+	if att == nil {
 		return
 	}
+	defer att.finish()
+
+	if in.Website != "" {
+		att.failed()
+		p.spray.recordFail(now)
+		writeErr(w, http.StatusForbidden, "puzzle_required")
+		return
+	}
+	if !p.verifyPoW(in.Challenge, now) {
+		att.failed()
+		writeErr(w, http.StatusBadRequest, "invalid or expired challenge")
+		return
+	}
+	if needPuzzle {
+		if in.Puzzle == nil {
+			att.failed()
+			writeErr(w, http.StatusForbidden, "puzzle_required")
+			return
+		}
+		if !p.puzzles.verify(in.Puzzle.ID, in.Puzzle.X, in.Puzzle.Trail, now) {
+			att.failed()
+			writeErr(w, http.StatusForbidden, "puzzle_failed")
+			return
+		}
+	}
+
 	u, err := p.findUser(r, in.Username)
 	if err != nil {
 		p.internalErr(w, "find user", err)
@@ -265,21 +330,24 @@ func (p *Plugin) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	ok := false
 	if len(in.Password) <= maxPasswordLen {
-		if ok, err = verifyPassword(in.Password, hash); err != nil {
-			p.internalErr(w, "verify password", err)
+		if ok, err = verifyPassword(r.Context(), in.Password, hash); err != nil {
+			p.hashErr(w, "verify password", err)
 			return
 		}
 	}
 	if u == nil || !ok || u.disabled {
-		p.ipLimit.fail(ik)
-		p.userLimit.fail(uk)
+		att.failed()
+		if cnt, spike := p.spray.recordFail(now); spike {
+			p.h.Log().Warn("auth: high sign-in failure rate, raising challenge difficulty", "fails_5m", cnt)
+		}
 		p.emit(r.Context(), "auth.login_failed", map[string]any{"username": in.Username})
 		writeErr(w, http.StatusUnauthorized, "invalid username or password")
 		return
 	}
-	// The per-IP counter is deliberately NOT reset on success: otherwise an
-	// attacker with their own account could reset it between guesses.
-	p.userLimit.reset(uk)
+	// The per-IP counter is deliberately NOT reset on success (finish only
+	// refunds this attempt's own reservation): otherwise an attacker with their
+	// own account could reset it between guesses.
+	att.succeeded()
 	csrf, err := p.startSession(w, r, u.id)
 	if err != nil {
 		p.internalErr(w, "start session", err)
@@ -320,9 +388,54 @@ func (p *Plugin) handleMe(w http.ResponseWriter, r *http.Request) {
 	}
 	pr := s.principal
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user": map[string]any{"id": pr.UserID, "username": pr.Username, "role": pr.Roles[0], "perms": pr.Perms},
+		"user": map[string]any{
+			"id":             pr.UserID,
+			"username":       pr.Username,
+			"role":           pr.Roles[0],
+			"perms":          pr.Perms,
+			"default_byline": s.defaultByline,
+		},
 		"csrf": s.csrf,
 	})
+}
+
+func (p *Plugin) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
+	s, err := p.lookup(r)
+	if err != nil {
+		p.internalErr(w, "lookup session", err)
+		return
+	}
+	if s == nil {
+		writeErr(w, http.StatusUnauthorized, "not authenticated")
+		return
+	}
+	var in struct {
+		DefaultByline string `json:"default_byline"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.DefaultByline != "" {
+		if !bylineRe.MatchString(in.DefaultByline) || strings.TrimSpace(in.DefaultByline) != in.DefaultByline {
+			writeErr(w, http.StatusBadRequest, "nickname: 2-32 characters, Latin letters, digits, space . _ - ; it must start with a letter or digit")
+			return
+		}
+		taken, err := p.NameTaken(r.Context(), in.DefaultByline)
+		if err != nil {
+			p.h.Log().Error("check default byline", "err", err)
+			writeErr(w, http.StatusServiceUnavailable, "cannot check the nickname right now, try again in a moment")
+			return
+		}
+		if taken {
+			writeErr(w, http.StatusBadRequest, "this nickname matches a login name; pick another one")
+			return
+		}
+	}
+	if _, err := p.db.ExecContext(r.Context(), `UPDATE auth_users SET default_byline = ? WHERE id = ?`, in.DefaultByline, s.principal.UserID); err != nil {
+		p.internalErr(w, "update profile", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"default_byline": in.DefaultByline})
 }
 
 func (p *Plugin) handlePassword(w http.ResponseWriter, r *http.Request) {
@@ -343,10 +456,11 @@ func (p *Plugin) handlePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ik, uk := ipKey(p.clientIP(r)), userKey(s.principal.Username)
-	if d := max(p.ipLimit.check(ik), p.userLimit.check(uk)); d > 0 {
-		tooMany(w, d)
+	att := p.begin(w, r, ik, uk)
+	if att == nil {
 		return
 	}
+	defer att.finish()
 	var hash string
 	if err := p.db.QueryRowContext(r.Context(), `SELECT password_hash FROM auth_users WHERE id = ?`, s.principal.UserID).Scan(&hash); err != nil {
 		p.internalErr(w, "load hash", err)
@@ -354,24 +468,24 @@ func (p *Plugin) handlePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	ok := false
 	if len(in.Current) <= maxPasswordLen {
-		if ok, err = verifyPassword(in.Current, hash); err != nil {
-			p.internalErr(w, "verify password", err)
+		if ok, err = verifyPassword(r.Context(), in.Current, hash); err != nil {
+			p.hashErr(w, "verify password", err)
 			return
 		}
 	}
 	if !ok {
-		p.ipLimit.fail(ik)
-		p.userLimit.fail(uk)
+		att.failed()
 		writeErr(w, http.StatusForbidden, "current password is incorrect")
 		return
 	}
+	att.succeeded()
 	if err := validatePassword(in.New); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	nh, err := hashPassword(in.New)
+	nh, err := hashPassword(r.Context(), in.New)
 	if err != nil {
-		p.internalErr(w, "hash password", err)
+		p.hashErr(w, "hash password", err)
 		return
 	}
 	if _, err := p.db.ExecContext(r.Context(), `UPDATE auth_users SET password_hash = ? WHERE id = ?`, nh, s.principal.UserID); err != nil {
@@ -455,16 +569,16 @@ func (p *Plugin) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	hash, err := hashPassword(in.Password)
+	hash, err := hashPassword(r.Context(), in.Password)
 	if err != nil {
-		p.internalErr(w, "hash password", err)
+		p.hashErr(w, "hash password", err)
 		return
 	}
 	now := p.now().Unix()
 	res, err := p.db.ExecContext(r.Context(),
 		`INSERT INTO auth_users(username, password_hash, role, created_at) VALUES (?,?,?,?)`,
 		in.Username, hash, in.Role, now)
-	if isUnique(err) {
+	if sdk.IsUniqueViolation(err) {
 		writeErr(w, http.StatusConflict, "username already taken")
 		return
 	}
@@ -472,6 +586,7 @@ func (p *Plugin) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		p.internalErr(w, "create user", err)
 		return
 	}
+	p.accounts.invalidate()
 	id, _ := res.LastInsertId()
 	p.emit(r.Context(), "auth.user_created", map[string]any{"user_id": id, "username": in.Username, "role": in.Role})
 	writeJSON(w, http.StatusCreated, userView{ID: id, Username: in.Username, Role: in.Role, CreatedAt: now})
@@ -487,6 +602,17 @@ func userID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 }
 
 const errLastAdmin = "cannot remove, disable or demote the last active administrator"
+
+// guardedUpdateSQL changes role (?1) and disabled (?2) of user ?3, either may be
+// NULL = unchanged. The guard is in the statement itself, so it holds even when
+// two administrators demote each other at the same moment, and the HTTP handler
+// and the command line share it.
+const guardedUpdateSQL = `
+	UPDATE auth_users SET role = COALESCE(?1, role), disabled = COALESCE(?2, disabled)
+	WHERE id = ?3 AND (
+	      (COALESCE(?1, role) = 'admin' AND COALESCE(?2, disabled) = 0)
+	   OR role <> 'admin' OR disabled = 1
+	   OR EXISTS (SELECT 1 FROM auth_users o WHERE o.id <> ?3 AND o.role = 'admin' AND o.disabled = 0))`
 
 func (p *Plugin) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if !requireManage(w, r) {
@@ -514,9 +640,9 @@ func (p *Plugin) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		h, err := hashPassword(*in.Password)
+		h, err := hashPassword(r.Context(), *in.Password)
 		if err != nil {
-			p.internalErr(w, "hash password", err)
+			p.hashErr(w, "hash password", err)
 			return
 		}
 		newHash = &h
@@ -546,13 +672,7 @@ func (p *Plugin) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	// The last-admin guard lives inside the UPDATE itself, so it is atomic even
 	// when two administrators demote each other concurrently.
-	res, err := tx.ExecContext(r.Context(), `
-		UPDATE auth_users SET role = COALESCE(?1, role), disabled = COALESCE(?2, disabled)
-		WHERE id = ?3 AND (
-		      (COALESCE(?1, role) = 'admin' AND COALESCE(?2, disabled) = 0)
-		   OR role <> 'admin' OR disabled = 1
-		   OR EXISTS (SELECT 1 FROM auth_users o WHERE o.id <> ?3 AND o.role = 'admin' AND o.disabled = 0))`,
-		in.Role, dis, id)
+	res, err := tx.ExecContext(r.Context(), guardedUpdateSQL, in.Role, dis, id)
 	if err != nil {
 		p.internalErr(w, "update user", err)
 		return
@@ -606,5 +726,6 @@ func (p *Plugin) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, errLastAdmin)
 		return
 	}
+	p.accounts.invalidate()
 	w.WriteHeader(http.StatusNoContent)
 }

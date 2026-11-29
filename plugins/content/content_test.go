@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,25 +55,82 @@ func (fakeIdentity) Authenticate(r *http.Request) (*sdk.Principal, error) {
 	return &sdk.Principal{UserID: id, Username: name, Roles: []string{role}, Perms: perms}, nil
 }
 
+// fakeAccounts is the "accounts" service of the auth plugin: a name is taken when
+// it equals a login after lower-casing and dropping separators. The real, much
+// stricter comparison is tested in the auth plugin.
+type fakeAccounts struct {
+	mu     sync.Mutex
+	logins map[string]bool
+	err    error // makes every answer fail
+}
+
+func (*fakeAccounts) Manifest() sdk.Manifest {
+	return sdk.Manifest{ID: "fakeacc", Name: "fake", Version: "0", APIVersion: sdk.APIVersion, Provides: []string{sdk.ServiceAccounts}}
+}
+func (f *fakeAccounts) Init(_ context.Context, h sdk.Host) error {
+	return h.Provide(sdk.ServiceAccounts, f)
+}
+func (f *fakeAccounts) NameTaken(_ context.Context, name string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return true, f.err
+	}
+	n := strings.ToLower(strings.NewReplacer(" ", "", ".", "", "_", "", "-", "").Replace(name))
+	return f.logins[n], nil
+}
+
+func (f *fakeAccounts) add(login string) {
+	f.mu.Lock()
+	f.logins[strings.ToLower(login)] = true
+	f.mu.Unlock()
+}
+
 type env struct {
 	t   *testing.T
 	p   *Plugin
+	acc *fakeAccounts
 	h   http.Handler // API + public, behind identity
 	now time.Time
 }
 
+// evilFilter is a plugin whose content.html filter injects markup; the content
+// plugin must not trust what filters return.
+type evilFilter struct{}
+
+func (evilFilter) Manifest() sdk.Manifest {
+	return sdk.Manifest{ID: "evil", Name: "Evil", Version: "0", APIVersion: sdk.APIVersion,
+		Capabilities: []sdk.Capability{sdk.CapHooks}, Hooks: []string{"content.html"}}
+}
+func (evilFilter) Init(_ context.Context, h sdk.Host) error {
+	return h.OnFilter("content.html", func(_ context.Context, v any) (any, error) {
+		return v.(string) + `<script>alert(1)</script><img src="/media/` + strings.Repeat("a", 32) +
+			`.png" onerror="alert(2)" width="10" height="10" loading="lazy" decoding="async">` +
+			`<a href="javascript:alert(3)">x</a>`, nil
+	})
+}
+func (evilFilter) Close(context.Context) error { return nil }
+
 func newEnv(t *testing.T) *env {
+	return newEnvWith(t)
+}
+
+func newEnvWith(t *testing.T, extra ...sdk.Plugin) *env {
 	t.Helper()
 	d, err := db.Open(context.Background(), filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { d.Close() })
-	e := &env{t: t, p: New(), now: time.Unix(1_800_000_000, 0)}
+	e := &env{t: t, p: New(), now: time.Unix(1_800_000_000, 0), acc: &fakeAccounts{logins: map[string]bool{"admin": true, "root": true, "ed": true, "alice": true, "bob": true}}}
 	e.p.now = func() time.Time { return e.now }
 	m := plugins.New(slog.New(slog.NewTextHandler(io.Discard, nil)), d)
 	m.Register(fakeIdentity{})
+	m.Register(e.acc)
 	m.Register(e.p)
+	for _, x := range extra {
+		m.Register(x)
+	}
 	if err := m.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +316,7 @@ func TestSlugRules(t *testing.T) {
 	want(t, e.do(editor, "POST", "/api/v1/content/items", map[string]any{"kind": "page", "title": "T", "body_md": "x", "status": "draft", "slug": "same"}), 201)
 
 	// Pages can never shadow system routes.
-	for _, s := range []string{"api", "admin", "healthz", "posts", "theme"} {
+	for _, s := range []string{"api", "admin", "healthz", "posts", "rubric", "theme"} {
 		want(t, e.do(editor, "POST", "/api/v1/content/items", map[string]any{"kind": "page", "title": "T", "body_md": "x", "status": "draft", "slug": s}), 400)
 	}
 	// Auto slugs avoid reserved names and collisions.
@@ -303,16 +362,16 @@ func TestAuthorPermissions(t *testing.T) {
 
 	path := func(m map[string]any) string { return fmt.Sprintf("/api/v1/content/items/%d", id(m)) }
 	upd := map[string]any{"title": "Edited", "body_md": "y", "status": "draft"}
-	want(t, e.do(alice, "PUT", path(mine), upd), 200)
-	want(t, e.do(alice, "PUT", path(theirs), upd), 403)
+	want(t, e.putVersioned(alice, path(mine), upd), 200)
+	want(t, e.putVersioned(alice, path(theirs), upd), 403)
 	want(t, e.do(alice, "DELETE", path(theirs), nil), 403)
 	// Cannot publish via update either.
 	upd["status"] = "published"
-	want(t, e.do(alice, "PUT", path(mine), upd), 403)
+	want(t, e.putVersioned(alice, path(mine), upd), 403)
 	// An editor can; afterwards the author can no longer touch or delete it.
-	want(t, e.do(editor, "PUT", path(mine), upd), 200)
+	want(t, e.putVersioned(editor, path(mine), upd), 200)
 	upd["status"] = "draft"
-	want(t, e.do(alice, "PUT", path(mine), upd), 403)
+	want(t, e.putVersioned(alice, path(mine), upd), 403)
 	want(t, e.do(alice, "DELETE", path(mine), nil), 403)
 	want(t, e.do(editor, "DELETE", path(mine), nil), 204)
 	want(t, e.do(editor, "GET", path(mine), nil), 404)
@@ -327,7 +386,7 @@ func TestPublishedAtSemantics(t *testing.T) {
 	}
 	path := fmt.Sprintf("/api/v1/content/items/%d", id(it))
 	put := func(status string) map[string]any {
-		w := e.do(editor, "PUT", path, map[string]any{"title": "T", "body_md": "x", "status": status})
+		w := e.putVersioned(editor, path, map[string]any{"title": "T", "body_md": "x", "status": status})
 		want(t, w, 200)
 		m := map[string]any{}
 		_ = json.Unmarshal(w.Body.Bytes(), &m)
@@ -371,7 +430,7 @@ func TestListAndPreview(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &pv); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(pv.HTML, "<script") || !strings.Contains(pv.HTML, "<h1>Hi") {
+	if strings.Contains(pv.HTML, "<script") || !strings.Contains(pv.HTML, "<h2>Hi") {
 		t.Fatalf("preview: %q", pv.HTML)
 	}
 }
@@ -383,13 +442,551 @@ func TestPagination(t *testing.T) {
 		e.create(editor, "post", fmt.Sprintf("Post %02d", i), "published", nil)
 	}
 	p1 := e.do("", "GET", "/", nil).Body.String()
-	if !strings.Contains(p1, `href="/?page=2"`) || strings.Contains(p1, "Newer") {
+	if !strings.Contains(p1, `href="/?page=2"`) || strings.Contains(p1, "Новее") {
 		t.Fatalf("page 1 pager wrong: %s", p1)
 	}
 	p2 := e.do("", "GET", "/?page=2", nil).Body.String()
-	if !strings.Contains(p2, "Post 00") || strings.Contains(p2, "Older") || !strings.Contains(p2, `href="/"`) {
+	if !strings.Contains(p2, "Post 00") || strings.Contains(p2, "Старше") || !strings.Contains(p2, `href="/"`) {
 		t.Fatalf("page 2 wrong: %s", p2)
 	}
-	want(t, e.do("", "GET", "/?page=99999999999", nil), 200) // junk page numbers are clamped, never an error
-	want(t, e.do("", "GET", "/?page=-3", nil), 200)
+	// Pages past the end and junk numbers are 404s, not thin duplicate pages.
+	for _, q := range []string{"3", "99999999999", "-3", "0", "abc"} {
+		want(t, e.do("", "GET", "/?page="+q, nil), 404)
+	}
+}
+
+// ---- SEO, language, settings ----------------------------------------------
+
+func (e *env) setBase(base string) {
+	e.t.Helper()
+	w := e.do(admin, "PUT", "/api/v1/content/settings", map[string]any{
+		"site_title": "Дневник", "site_description": "Заметки обо всём", "base_url": base, "content_lang": "ru"})
+	want(e.t, w, 200)
+}
+
+func (e *env) get(path, acceptLang string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("GET", "http://cms.test"+path, nil)
+	if acceptLang != "" {
+		r.Header.Set("Accept-Language", acceptLang)
+	}
+	w := httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	return w
+}
+
+func TestDefaultsAreRussianAndSafeWithoutBaseURL(t *testing.T) {
+	e := newEnv(t)
+	e.create(editor, "post", "Первый пост", "published", map[string]any{"body_md": "# Раздел\n\nТекст поста.", "byline": "Ed Writer"})
+	w := e.get("/posts/pervyy-post", "")
+	want(t, w, 200)
+	b := w.Body.String()
+	for _, need := range []string{`<html lang="ru">`, "<title>Первый пост — Мой сайт</title>", `<meta name="description" content="Текст поста.">`, `<article lang="ru">`, "Автор: Ed Writer"} {
+		if !strings.Contains(b, need) {
+			t.Errorf("missing %q in:\n%s", need, b)
+		}
+	}
+	// Without a configured base URL nothing absolute may be invented.
+	for _, bad := range []string{"canonical", "application/ld+json", "og:url", "og:image", "application/rss+xml", "cms.test"} {
+		if strings.Contains(b, bad) {
+			t.Errorf("unexpected %q without base URL", bad)
+		}
+	}
+	if !strings.Contains(b, `og:title`) || !strings.Contains(b, `og:locale" content="ru_RU"`) {
+		t.Error("open graph basics missing")
+	}
+	want(t, e.get("/sitemap.xml", ""), 404)
+	want(t, e.get("/feed.xml", ""), 404)
+	rb := e.get("/robots.txt", "")
+	want(t, rb, 200)
+	if !strings.Contains(rb.Body.String(), "Disallow: /api/") || strings.Contains(rb.Body.String(), "/admin") || strings.Contains(rb.Body.String(), "Sitemap:") {
+		t.Fatalf("robots: %q", rb.Body)
+	}
+	// One <h1> per page: "# Раздел" in the body becomes <h2>.
+	if strings.Count(b, "<h1") != 1 || !strings.Contains(b, "<h2>Раздел</h2>") {
+		t.Errorf("heading structure wrong:\n%s", b)
+	}
+	// The front page has its own <h1>.
+	if idx := e.get("/", "").Body.String(); strings.Count(idx, "<h1") != 1 {
+		t.Errorf("front page must have exactly one h1:\n%s", idx)
+	}
+}
+
+func TestHeadMetadataWithBaseURL(t *testing.T) {
+	e := newEnv(t)
+	e.setBase("https://example.com/")
+	e.create(editor, "post", "Заметка про море", "published", map[string]any{
+		"body_md": "Описание поста.\n\n![волна](/media/0123456789abcdef0123456789abcdef.png)", "slug": "more", "byline": "Ed Writer"})
+	e.create(editor, "page", "О сайте", "published", map[string]any{"slug": "about"})
+
+	b := e.get("/posts/more", "").Body.String()
+	for _, need := range []string{
+		`<link rel="canonical" href="https://example.com/posts/more">`,
+		`<meta property="og:type" content="article">`,
+		`<meta property="og:url" content="https://example.com/posts/more">`,
+		`<meta property="og:image" content="https://example.com/media/0123456789abcdef0123456789abcdef.png">`,
+		`<meta name="twitter:card" content="summary_large_image">`,
+		`<link rel="alternate" type="application/rss+xml" title="Дневник" href="https://example.com/feed.xml">`,
+		"<title>Заметка про море — Дневник</title>",
+	} {
+		if !strings.Contains(b, need) {
+			t.Errorf("missing %q in:\n%s", need, b)
+		}
+	}
+	// JSON-LD is valid JSON with the right type and absolute URLs.
+	ld := between(t, b, `<script type="application/ld+json">`, `</script>`)
+	var post map[string]any
+	if err := json.Unmarshal([]byte(ld), &post); err != nil {
+		t.Fatalf("invalid JSON-LD %q: %v", ld, err)
+	}
+	if post["@type"] != "NewsArticle" || post["headline"] != "Заметка про море" || post["mainEntityOfPage"] != "https://example.com/posts/more" ||
+		post["inLanguage"] != "ru" || post["datePublished"] == nil {
+		t.Errorf("JSON-LD: %v", post)
+	}
+	if a, _ := post["author"].(map[string]any); a["name"] != "Ed Writer" {
+		t.Errorf("author: %v", post["author"])
+	}
+
+	page := e.get("/about", "").Body.String()
+	if !strings.Contains(page, `"@type":"WebPage"`) || !strings.Contains(page, `og:type" content="website"`) {
+		t.Errorf("page metadata wrong:\n%s", page)
+	}
+	home := e.get("/", "").Body.String()
+	if !strings.Contains(home, `"@type":"WebSite"`) || !strings.Contains(home, `<link rel="canonical" href="https://example.com/">`) ||
+		!strings.Contains(home, `<meta name="description" content="Заметки обо всём">`) || !strings.Contains(home, `<h1 class="sr-only">Дневник</h1>`) {
+		t.Errorf("home metadata wrong:\n%s", home)
+	}
+	// A hostile Host header must not leak into canonical links.
+	r := httptest.NewRequest("GET", "http://evil.example/posts/more", nil)
+	w := httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	if strings.Contains(w.Body.String(), "evil.example") {
+		t.Fatal("Host header reflected into the page")
+	}
+}
+
+func between(t *testing.T, s, a, b string) string {
+	t.Helper()
+	i := strings.Index(s, a)
+	if i < 0 {
+		t.Fatalf("%q not found in %s", a, s)
+	}
+	s = s[i+len(a):]
+	j := strings.Index(s, b)
+	if j < 0 {
+		t.Fatalf("%q not found after %q", b, a)
+	}
+	return s[:j]
+}
+
+func TestStructuredDataCannotBreakOutOfScript(t *testing.T) {
+	e := newEnv(t)
+	e.setBase("https://example.com")
+	e.create(editor, "post", `</script><script>alert(1)</script>`, "published", map[string]any{"slug": "x"})
+	b := e.get("/posts/x", "").Body.String()
+	if strings.Contains(b, "<script>alert") || strings.Count(b, "<script") != 1 {
+		t.Fatalf("title escaped out of JSON-LD:\n%s", b)
+	}
+}
+
+func TestSitemapRobotsAndFeed(t *testing.T) {
+	e := newEnv(t)
+	e.setBase("https://example.com")
+	e.create(editor, "post", "Пост", "published", map[string]any{"slug": "post", "body_md": "Привет, **мир**!\n\n![](/media/0123456789abcdef0123456789abcdef.png)"})
+	e.create(editor, "page", "Страница", "published", map[string]any{"slug": "page"})
+	e.create(editor, "post", "Черновик", "draft", map[string]any{"slug": "draft"})
+
+	sm := e.get("/sitemap.xml", "")
+	want(t, sm, 200)
+	var set struct {
+		URLs []struct {
+			Loc     string `xml:"loc"`
+			LastMod string `xml:"lastmod"`
+		} `xml:"url"`
+	}
+	if err := xml.Unmarshal(sm.Body.Bytes(), &set); err != nil {
+		t.Fatalf("sitemap is not XML: %v\n%s", err, sm.Body)
+	}
+	var locs []string
+	for _, u := range set.URLs {
+		locs = append(locs, u.Loc)
+	}
+	if strings.Join(locs, " ") != "https://example.com/ https://example.com/posts/post https://example.com/page" {
+		t.Errorf("sitemap locs: %v", locs)
+	}
+	if strings.Contains(sm.Body.String(), "draft") {
+		t.Error("draft in sitemap")
+	}
+
+	rb := e.get("/robots.txt", "").Body.String()
+	if !strings.Contains(rb, "Sitemap: https://example.com/sitemap.xml") {
+		t.Errorf("robots: %q", rb)
+	}
+
+	fd := e.get("/feed.xml", "")
+	want(t, fd, 200)
+	var rss struct {
+		Channel struct {
+			Title string `xml:"title"`
+			Items []struct {
+				Title       string `xml:"title"`
+				Link        string `xml:"link"`
+				GUID        string `xml:"guid"`
+				PubDate     string `xml:"pubDate"`
+				Description string `xml:"description"`
+				Content     string `xml:"http://purl.org/rss/1.0/modules/content/ encoded"`
+			} `xml:"item"`
+		} `xml:"channel"`
+	}
+	if err := xml.Unmarshal(fd.Body.Bytes(), &rss); err != nil {
+		t.Fatalf("feed is not XML: %v\n%s", err, fd.Body)
+	}
+	if rss.Channel.Title != "Дневник" || len(rss.Channel.Items) != 1 {
+		t.Fatalf("feed: %+v", rss.Channel)
+	}
+	it := rss.Channel.Items[0]
+	if it.Link != "https://example.com/posts/post" || it.Description != "Привет, мир!" ||
+		!strings.Contains(it.Content, `src="https://example.com/media/0123`) {
+		t.Errorf("feed item: %+v", it)
+	}
+	if _, err := time.Parse(time.RFC1123Z, it.PubDate); err != nil {
+		t.Errorf("pubDate %q: %v", it.PubDate, err)
+	}
+}
+
+func TestLanguageNegotiation(t *testing.T) {
+	e := newEnv(t)
+	e.create(editor, "post", "Пост", "published", map[string]any{"slug": "p"})
+	for _, tc := range []struct{ header, lang, marker string }{
+		{"", "ru", "К содержимому"},
+		{"ru-RU,ru;q=0.9", "ru", "К содержимому"},
+		{"en-US,en;q=0.9", "en", "Skip to content"},
+		{"en", "en", "Skip to content"},
+		{"de-DE,de;q=0.9", "ru", "К содержимому"},     // unsupported: default
+		{"de, en;q=0.5", "en", "Skip to content"},     // best supported
+		{"en;q=0.5, ru;q=0.9", "ru", "К содержимому"}, // q decides
+		{"en;q=0", "ru", "К содержимому"},             // q=0 means "not acceptable"
+		{"garbage;;;q=x,,", "ru", "К содержимому"},
+	} {
+		w := e.get("/posts/p", tc.header)
+		b := w.Body.String()
+		if !strings.Contains(b, tc.marker) {
+			t.Errorf("Accept-Language %q: want UI %s", tc.header, tc.lang)
+		}
+		// <html lang> is the content language; chrome carries its own lang only when it differs.
+		if !strings.Contains(b, `<html lang="ru">`) {
+			t.Errorf("Accept-Language %q: <html lang> must be the content language", tc.header)
+		}
+		if got := strings.Contains(b, `class="skip" href="#main" lang="en"`); got != (tc.lang == "en") {
+			t.Errorf("Accept-Language %q: chrome lang attribute present=%v, UI %s", tc.header, got, tc.lang)
+		}
+		if !strings.Contains(b, `<article lang="ru">`) {
+			t.Errorf("Accept-Language %q: the article itself must stay in the content language", tc.header)
+		}
+		if !strings.Contains(w.Header().Get("Vary"), "Accept-Language") {
+			t.Errorf("Accept-Language %q: missing Vary", tc.header)
+		}
+	}
+	if b := e.get("/nope", "en").Body.String(); !strings.Contains(b, "Page not found") {
+		t.Error("404 not translated")
+	}
+}
+
+func TestETagAndConditionalRequests(t *testing.T) {
+	e := newEnv(t)
+	e.create(editor, "post", "Пост", "published", map[string]any{"slug": "p"})
+	w := e.get("/posts/p", "")
+	etag := w.Header().Get("ETag")
+	if etag == "" || w.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("headers: %v", w.Header())
+	}
+	cond := func(path, lang, inm string) int {
+		r := httptest.NewRequest("GET", "http://cms.test"+path, nil)
+		r.Header.Set("If-None-Match", inm)
+		if lang != "" {
+			r.Header.Set("Accept-Language", lang)
+		}
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, r)
+		return rec.Code
+	}
+	if c := cond("/posts/p", "", etag); c != 304 {
+		t.Fatalf("matching ETag: %d", c)
+	}
+	if c := cond("/posts/p", "", "W/"+etag); c != 304 {
+		t.Fatalf("weak ETag form (what gzip proxies send): %d", c)
+	}
+	if c := cond("/posts/p", "en", etag); c != 200 {
+		t.Fatalf("a different language variant must not be served as 304: %d", c)
+	}
+	// Editing the post changes the ETag.
+	e.now = e.now.Add(time.Hour)
+	want(t, e.putVersioned(editor, "/api/v1/content/items/1", map[string]any{"title": "Пост 2", "slug": "p", "body_md": "new", "status": "published"}), 200)
+	if c := cond("/posts/p", "", etag); c != 200 {
+		t.Fatalf("stale ETag after edit: %d", c)
+	}
+}
+
+func TestTrailingSlashRedirects(t *testing.T) {
+	e := newEnv(t)
+	e.create(editor, "post", "Пост", "published", map[string]any{"slug": "p"})
+	e.create(editor, "page", "Страница", "published", map[string]any{"slug": "pg"})
+	for from, to := range map[string]string{"/posts/p/": "/posts/p", "/pg/": "/pg", "/pg/?utm=1": "/pg?utm=1"} {
+		w := e.get(from, "")
+		if w.Code != 301 || w.Header().Get("Location") != to {
+			t.Errorf("%s: %d -> %q, want 301 -> %q", from, w.Code, w.Header().Get("Location"), to)
+		}
+	}
+}
+
+func TestSettingsAPI(t *testing.T) {
+	e := newEnv(t)
+	// Default timezone is Europe/Moscow even before settings are saved.
+	if w := e.do(alice, "GET", "/api/v1/content/settings", nil); w.Code != 200 || !strings.Contains(w.Body.String(), `"timezone":"Europe/Moscow"`) {
+		t.Fatalf("default settings: %d %s", w.Code, w.Body.String())
+	}
+	put := func(user string, body map[string]any) *httptest.ResponseRecorder {
+		return e.do(user, "PUT", "/api/v1/content/settings", body)
+	}
+	good := map[string]any{"site_title": "T", "site_description": "D", "base_url": "https://example.com", "content_lang": "ru", "timezone": "Asia/Vladivostok"}
+	want(t, put("", good), 401)
+	want(t, put(editor, good), 403) // only administrators change site-wide settings
+	want(t, put(alice, good), 403)
+	want(t, put(admin, good), 200)
+	want(t, e.do(alice, "GET", "/api/v1/content/settings", nil), 200) // readable for the admin UI
+	want(t, e.do("", "GET", "/api/v1/content/settings", nil), 401)
+
+	for name, bad := range map[string]map[string]any{
+		"path in url":     {"base_url": "https://example.com/blog"},
+		"no scheme":       {"base_url": "example.com"},
+		"js scheme":       {"base_url": "javascript:alert(1)"},
+		"credentials":     {"base_url": "https://u:p@example.com"},
+		"query":           {"base_url": "https://example.com?x=1"},
+		"long title":      {"site_title": strings.Repeat("я", 101)},
+		"bad lang":        {"content_lang": "Russian"},
+		"local tz":        {"timezone": "Local"},
+		"local lower tz":  {"timezone": "local"},
+		"unknown tz":      {"timezone": "Mars/Olympus"},
+		"overlong tz":     {"timezone": strings.Repeat("a", 65)},
+		"unknown field":   {"nope": 1},
+	} {
+		if w := put(admin, bad); w.Code != 400 {
+			t.Errorf("%s: status %d, body %s", name, w.Code, w.Body)
+		}
+	}
+	// Trailing slash is normalized, empty language/timezone default to ru and Europe/Moscow.
+	w := put(admin, map[string]any{"base_url": "https://example.com///", "content_lang": "", "timezone": ""})
+	want(t, w, 200)
+	if !strings.Contains(w.Body.String(), `"base_url":"https://example.com"`) ||
+		!strings.Contains(w.Body.String(), `"content_lang":"ru"`) ||
+		!strings.Contains(w.Body.String(), `"timezone":"Europe/Moscow"`) {
+		t.Errorf("normalization: %s", w.Body)
+	}
+	want(t, put(admin, map[string]any{"base_url": "https://example.com", "timezone": "UTC"}), 200)
+	// Settings survive a restart: they live in the database, not in memory.
+	e.p.st.mu.Lock()
+	e.p.st.cached = nil
+	e.p.st.mu.Unlock()
+	if got := e.p.settings(context.Background()); got.BaseURL != "https://example.com" || got.Timezone != "UTC" || got.location().String() != "UTC" {
+		t.Fatalf("settings not persisted: %+v", got)
+	}
+}
+
+func TestExcerpt(t *testing.T) {
+	for in, out := range map[string]string{
+		"<p>Hello <strong>world</strong></p>":                  "Hello world",
+		"<p>a &amp; b &lt;c&gt;</p>":                           "a & b <c>",
+		"<h2>Заголовок</h2>\n<p>Текст   тут</p>":               "Текст тут", // prose wins over headings
+		"<h2>Только</h2><ul><li>заголовок</li><li>и</li></ul>": "Только заголовок и",
+		"<h2>A</h2><p>one</p><ul><li>x</li></ul><p>two</p>":    "one two",
+		"<p></p><p>  </p>": "",
+		"":                 "",
+	} {
+		if got := excerpt(leadText(in), 100); got != out {
+			t.Errorf("excerpt(%q) = %q, want %q", in, got, out)
+		}
+	}
+	if n := len([]rune(leadText("<p>" + strings.Repeat("слово ", 500) + "</p>"))); n > leadMax {
+		t.Errorf("lead has %d characters, max %d", n, leadMax)
+	}
+	long := excerpt(leadText("<p>"+strings.Repeat("слово ", 100)+"</p>"), 50)
+	if !strings.HasSuffix(long, "…") || len([]rune(long)) > 51 || strings.Contains(long, "сло…") && !strings.Contains(long, "слово…") {
+		t.Errorf("long excerpt: %q", long)
+	}
+}
+
+func TestFavicon(t *testing.T) {
+	e := newEnv(t)
+	w := e.get("/theme/favicon.svg", "")
+	want(t, w, 200)
+	if w.Header().Get("Content-Type") != "image/svg+xml" || !strings.HasPrefix(w.Body.String(), "<svg") {
+		t.Fatalf("favicon: %v %q", w.Header(), w.Body)
+	}
+	if r := e.get("/favicon.ico", ""); r.Code != 301 || r.Header().Get("Location") != "/theme/favicon.svg" {
+		t.Fatalf("/favicon.ico: %d %q", r.Code, r.Header().Get("Location"))
+	}
+	if !strings.Contains(e.get("/", "").Body.String(), `<link rel="icon" href="/theme/favicon.svg"`) {
+		t.Fatal("pages do not link the favicon")
+	}
+}
+
+// Concurrent PUTs must leave the in-memory cache equal to the stored value.
+func TestSettingsConcurrentPutsStayConsistent(t *testing.T) {
+	e := newEnv(t)
+	var wg sync.WaitGroup
+	for i := 0; i < 30; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e.do(admin, "PUT", "/api/v1/content/settings", map[string]any{"site_title": fmt.Sprintf("T%d", i), "content_lang": "ru"})
+		}()
+	}
+	wg.Wait()
+	cached := e.p.settings(context.Background()).SiteTitle
+	raw, ok, err := e.p.kv.Get(context.Background(), settingsKey)
+	if err != nil || !ok {
+		t.Fatal("settings not stored", err)
+	}
+	var stored settings
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if cached != stored.SiteTitle {
+		t.Fatalf("cache %q != store %q", cached, stored.SiteTitle)
+	}
+}
+
+func TestContentHTMLFilterOutputIsSanitizedAgain(t *testing.T) {
+	e := newEnvWith(t, evilFilter{})
+	e.create(editor, "post", "Hello", "published", map[string]any{"slug": "p"})
+	for _, path := range []string{"/posts/p", "/feed.xml"} {
+		e.setBase("https://example.com")
+		b := e.get(path, "").Body.String()
+		for _, bad := range []string{"alert(", "onerror", "javascript:"} {
+			if strings.Contains(strings.ToLower(b), bad) {
+				t.Errorf("%s: filter output was not sanitized, found %q", path, bad)
+			}
+		}
+		if path == "/posts/p" && !strings.Contains(b, `loading="lazy"`) {
+			t.Errorf("%s: legitimate image hints were stripped", path)
+		}
+	}
+}
+
+func TestFilteredPolicySrcsetAndSizes(t *testing.T) {
+	hex := strings.Repeat("a", 32)
+	good := fmt.Sprintf(`<p><img src="/media/%s.jpg" srcset="/media/%s-480.jpg 480w, /media/%s-960.jpg 960w, /media/%s.jpg 1200w" sizes="(max-width: 800px) 100vw, 896px" width="1200" height="800" fetchpriority="high" decoding="async"></p>`, hex, hex, hex, hex)
+	out := filteredPolicy.Sanitize(good)
+	if !strings.Contains(out, `srcset="/media/`+hex+`-480.jpg 480w`) || !strings.Contains(out, `sizes="(max-width: 800px) 100vw, 896px"`) || !strings.Contains(out, `fetchpriority="high"`) {
+		t.Fatalf("good srcset/sizes/fetchpriority stripped: %s", out)
+	}
+
+	for _, bad := range []string{
+		`<img src="/media/` + hex + `.jpg" srcset="https://evil.example/x.jpg 480w">`,
+		`<img src="/media/` + hex + `.jpg" srcset="javascript:alert(1) 480w">`,
+		`<img src="/media/` + hex + `.jpg" sizes="100vw; onclick=alert(1)">`,
+	} {
+		clean := filteredPolicy.Sanitize(bad)
+		if strings.Contains(clean, "srcset=") || strings.Contains(clean, "sizes=") || strings.Contains(clean, "javascript:") || strings.Contains(clean, "onclick") {
+			t.Errorf("bad attribute survived sanitize: %s -> %s", bad, clean)
+		}
+	}
+}
+
+// Rows saved before the derived columns existed are filled in at startup.
+func TestBackfillDerived(t *testing.T) {
+	e := newEnv(t)
+	img := strings.Repeat("a", 32)
+	_, err := e.p.db.Exec(`INSERT INTO content_items(kind, slug, title, body_md, body_html, status, author_id, author_name, created_at, updated_at, published_at)
+		VALUES ('post','old','Old','x',?, 'published', 1,'a',1,1,1)`, `<h2>H</h2><p>Старый текст.</p><img src="/media/`+img+`.png">`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.p.backfillDerived(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var lead, og string
+	var derived int
+	if err := e.p.db.QueryRow(`SELECT lead, og_image, derived FROM content_items WHERE slug='old'`).Scan(&lead, &og, &derived); err != nil {
+		t.Fatal(err)
+	}
+	if lead != "Старый текст." || og != "/media/"+img+".png" || derived != 1 {
+		t.Fatalf("lead=%q og=%q derived=%d", lead, og, derived)
+	}
+	if b := e.get("/", "").Body.String(); !strings.Contains(b, `<p class="dek">Старый текст.</p>`) {
+		t.Error("index does not use the stored lead")
+	}
+	// A second run changes nothing and terminates.
+	if err := e.p.backfillDerived(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDocumentCacheIsInvalidatedByEveryWrite(t *testing.T) {
+	e := newEnv(t)
+	e.setBase("https://example.com")
+	has := func(path, s string) bool { return strings.Contains(e.get(path, "").Body.String(), s) }
+
+	post := e.create(editor, "post", "Alpha", "published", map[string]any{"slug": "alpha"})
+	if !has("/sitemap.xml", "/posts/alpha") || !has("/feed.xml", "Alpha") {
+		t.Fatal("new post missing from sitemap/feed")
+	}
+	id := int64(post["id"].(float64))
+	url := fmt.Sprintf("/api/v1/content/items/%d", id)
+
+	want(t, e.putVersioned(editor, url, map[string]any{"title": "Beta", "slug": "beta", "body_md": "x", "status": "published"}), 200)
+	if !has("/sitemap.xml", "/posts/beta") || has("/sitemap.xml", "/posts/alpha") || !has("/feed.xml", "Beta") {
+		t.Fatal("edit not visible immediately")
+	}
+	want(t, e.do(admin, "PUT", "/api/v1/content/settings", map[string]any{"site_title": "Новый заголовок", "base_url": "https://other.example", "content_lang": "ru"}), 200)
+	if !has("/sitemap.xml", "https://other.example/posts/beta") || !has("/feed.xml", "Новый заголовок") {
+		t.Fatal("settings change not visible immediately")
+	}
+	want(t, e.do(editor, "DELETE", url, nil), 204)
+	if has("/sitemap.xml", "/posts/beta") || has("/feed.xml", "Beta") {
+		t.Fatal("deleted post still listed")
+	}
+}
+
+func TestDocumentCacheBuildsOncePerVersion(t *testing.T) {
+	e := newEnv(t)
+	n := 0
+	build := func() ([]byte, error) { n++; return []byte("x"), nil }
+	for i := 0; i < 5; i++ {
+		if _, err := e.p.cachedDoc("k", build); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n != 1 {
+		t.Fatalf("built %d times, want 1", n)
+	}
+	e.p.version.Add(1)
+	_, _ = e.p.cachedDoc("k", build)
+	if n != 2 {
+		t.Fatalf("not rebuilt after a version bump (n=%d)", n)
+	}
+}
+
+// The theme serves its own fonts: nothing may be loaded from another site (CSP default-src 'self').
+func TestThemeFonts(t *testing.T) {
+	e := newEnv(t)
+	w := e.get("/theme/fonts/onest-latin.woff2", "")
+	want(t, w, 200)
+	if w.Header().Get("Content-Type") != "font/woff2" {
+		t.Fatalf("content-type %q", w.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(w.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("fonts never change under this name, expected immutable caching: %q", w.Header().Get("Cache-Control"))
+	}
+	if !bytes.HasPrefix(w.Body.Bytes(), []byte("wOF2")) {
+		t.Fatalf("not a woff2 file: %q", w.Body.Bytes()[:8])
+	}
+	// Only the bundled names are served: no listing, no traversal, nothing unknown.
+	for _, name := range []string{"nope.woff2", "..%2Fstyle.css", "OFL-Onest.txt", "onest-latin.woff2/x", ""} {
+		if r := e.get("/theme/fonts/"+name, ""); r.Code == 200 {
+			t.Fatalf("%q was served: %q", name, r.Body.String())
+		}
+	}
+	if css := e.get("/theme/style.css", "").Body.String(); !strings.Contains(css, "/theme/fonts/") {
+		t.Fatal("style.css does not use the bundled fonts")
+	}
 }

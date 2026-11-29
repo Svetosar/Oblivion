@@ -1,16 +1,58 @@
 {{define "layout"}}<!doctype html>
-<html lang="en">
+<html lang="{{.ContentLang}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{if .Title}}{{.Title}} — {{end}}{{.SiteTitle}}</title>
+<title>{{.Head.Title}}</title>
+{{with .Head.Description}}<meta name="description" content="{{.}}">
+{{end}}{{with .Head.Canonical}}<link rel="canonical" href="{{.}}">
+{{end}}{{with .Head.RSS}}<link rel="alternate" type="application/rss+xml" title="{{$.SiteTitle}}" href="{{.}}">
+{{end}}{{with .Head.RubricRSS}}<link rel="alternate" type="application/rss+xml" title="{{$.Head.RubricRSSTitle}}" href="{{.}}">
+{{end}}{{with .Head.OG}}<meta property="og:type" content="{{.Type}}">
+<meta property="og:title" content="{{.Title}}">
+{{with .Description}}<meta property="og:description" content="{{.}}">
+{{end}}{{with .URL}}<meta property="og:url" content="{{.}}">
+{{end}}{{with .Image}}<meta property="og:image" content="{{.}}">
+{{end}}<meta property="og:site_name" content="{{.SiteName}}">
+<meta property="og:locale" content="{{.Locale}}">
+<meta name="twitter:card" content="{{if .Image}}summary_large_image{{else}}summary{{end}}">
+{{end}}{{.Head.JSONLD}}
+<link rel="icon" href="/theme/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/theme/fonts/literata-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/theme/style.css">
 </head>
 <body>
-<header>
-<a class="site" href="/">{{.SiteTitle}}</a>
-<nav>{{range .Nav}}<a href="/{{.Slug}}">{{.Title}}</a>{{end}}</nav>
+<a class="skip" href="#main"{{.UIAttr}}>{{.UI.SkipToContent}}</a>
+<header class="mast">
+<div class="wrap mast-top">
+<div class="mast-brand">
+<a class="site" href="/"><i></i>{{.SiteTitle}}</a>
+{{with .Today}}<span class="mast-date"{{$.UIAttr}}>{{.}}</span>{{end}}
+</div>
+{{if .Nav}}<nav class="mast-nav"{{.UIAttr}} aria-label="{{.UI.PagesLabel}}">{{range .Nav}}<a href="/{{.Slug}}">{{.Title}}</a>{{end}}</nav>{{end}}
+</div>
+{{if .Rubrics}}<nav class="rubric-bar" aria-label="{{.UI.RubricsLabel}}"><div class="wrap rubric-scroll">{{range .Rubrics}}<a class="r-link r-{{.Color}}{{if eq .Slug $.CurrentRubric}} on{{end}}" href="/rubric/{{.Slug}}"{{if eq .Slug $.CurrentRubric}} aria-current="page"{{end}}><i class="r-dot" aria-hidden="true"></i>{{.Name}}</a>{{end}}</div></nav>{{end}}
 </header>
-<main>{{template "main" .}}</main>
+<main id="main" class="wrap page">{{template "main" .}}</main>
+<footer class="foot"><div class="wrap">
+<div class="foot-top">
+<a class="site" href="/"><i></i>{{.SiteTitle}}</a>
+<div class="foot-links">
+{{range .Rubrics}}<a class="r-link r-{{.Color}}" href="/rubric/{{.Slug}}"><i class="r-dot" aria-hidden="true"></i>{{.Name}}</a>{{end}}
+{{range .Nav}}<a href="/{{.Slug}}">{{.Title}}</a>{{end}}
+{{with .Head.RSS}}<a href="{{.}}"{{$.UIAttr}}>{{$.UI.Feed}}</a>{{end}}
+</div>
+</div>
+{{with .BrandName}}<p class="foot-brand"{{$.UIAttr}}>{{$.UI.PoweredBy}} {{.}}</p>{{end}}
+</div></footer>
 </body>
 </html>{{end}}
+{{define "row"}}<article class="row" lang="{{.Lang}}">
+<div class="row-main">
+{{with .Post.Rubric}}<a class="r-tag r-{{.Color}}" href="/rubric/{{.Slug}}"><i class="r-dot" aria-hidden="true"></i>{{.Name}}</a>{{end}}
+<h3 class="h-row"><a href="/posts/{{.Post.Slug}}">{{.Post.Title}}</a></h3>
+{{with .Post.Dek}}<p class="dek">{{.}}</p>{{end}}
+<time datetime="{{.Post.DateISO}}">{{.Post.DateText}}</time>
+</div>
+{{$slug := .Post.Slug}}{{with .Post.CoverHTML}}<a class="row-img" href="/posts/{{$slug}}" tabindex="-1" aria-hidden="true">{{.}}</a>{{end}}
+</article>{{end}}

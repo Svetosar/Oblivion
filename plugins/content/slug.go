@@ -11,7 +11,7 @@ var slugRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // reservedPageSlugs are first path segments that pages must never shadow.
 var reservedPageSlugs = map[string]bool{
-	"api": true, "admin": true, "healthz": true, "posts": true, "theme": true,
+	"api": true, "admin": true, "healthz": true, "posts": true, "rubric": true, "theme": true,
 	"static": true, "media": true, "feed": true, "sitemap": true,
 }
 

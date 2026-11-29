@@ -1,1 +1,13 @@
-{{define "main"}}<h1>Not found</h1><p><a href="/">Back to the front page</a></p>{{end}}
+{{define "main"}}
+<div class="nf"{{.UIAttr}}>
+<h1>{{.UI.NotFound}}</h1>
+<p class="nf-text">{{.UI.NotFoundText}}</p>
+<p><a class="button" href="/">{{.UI.BackHome}}</a></p>
+</div>
+{{if .Recent}}
+<section class="nf-recent">
+<h2 class="sec"{{.UIAttr}}>{{.UI.RecentPosts}}</h2>
+<div class="panel">{{range .Recent}}{{template "row" (rowData . $.ContentLang)}}{{end}}</div>
+</section>
+{{end}}
+{{end}}
