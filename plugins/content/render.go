@@ -31,6 +31,10 @@ var (
 		p.AllowAttrs("loading").Matching(regexp.MustCompile(`^(lazy|eager)$`)).OnElements("img")
 		p.AllowAttrs("decoding").Matching(regexp.MustCompile(`^(async|sync|auto)$`)).OnElements("img")
 		p.AllowAttrs("fetchpriority").Matching(regexp.MustCompile(`^(high|low|auto)$`)).OnElements("img")
+		p.AllowAttrs("srcset").Matching(regexp.MustCompile(
+			`^/media/[0-9a-f]{32}(?:-(?:480|960|1600))?\.(?:jpg|png|gif|webp) [0-9]{1,5}w(?:, /media/[0-9a-f]{32}(?:-(?:480|960|1600))?\.(?:jpg|png|gif|webp) [0-9]{1,5}w)*$`,
+		)).OnElements("img")
+		p.AllowAttrs("sizes").Matching(regexp.MustCompile(`^[A-Za-z0-9().,:% -]{1,120}$`)).OnElements("img")
 		return p
 	}()
 )

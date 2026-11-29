@@ -872,6 +872,26 @@ func TestContentHTMLFilterOutputIsSanitizedAgain(t *testing.T) {
 	}
 }
 
+func TestFilteredPolicySrcsetAndSizes(t *testing.T) {
+	hex := strings.Repeat("a", 32)
+	good := fmt.Sprintf(`<p><img src="/media/%s.jpg" srcset="/media/%s-480.jpg 480w, /media/%s-960.jpg 960w, /media/%s.jpg 1200w" sizes="(max-width: 800px) 100vw, 896px" width="1200" height="800" fetchpriority="high" decoding="async"></p>`, hex, hex, hex, hex)
+	out := filteredPolicy.Sanitize(good)
+	if !strings.Contains(out, `srcset="/media/`+hex+`-480.jpg 480w`) || !strings.Contains(out, `sizes="(max-width: 800px) 100vw, 896px"`) || !strings.Contains(out, `fetchpriority="high"`) {
+		t.Fatalf("good srcset/sizes/fetchpriority stripped: %s", out)
+	}
+
+	for _, bad := range []string{
+		`<img src="/media/` + hex + `.jpg" srcset="https://evil.example/x.jpg 480w">`,
+		`<img src="/media/` + hex + `.jpg" srcset="javascript:alert(1) 480w">`,
+		`<img src="/media/` + hex + `.jpg" sizes="100vw; onclick=alert(1)">`,
+	} {
+		clean := filteredPolicy.Sanitize(bad)
+		if strings.Contains(clean, "srcset=") || strings.Contains(clean, "sizes=") || strings.Contains(clean, "javascript:") || strings.Contains(clean, "onclick") {
+			t.Errorf("bad attribute survived sanitize: %s -> %s", bad, clean)
+		}
+	}
+}
+
 // Rows saved before the derived columns existed are filled in at startup.
 func TestBackfillDerived(t *testing.T) {
 	e := newEnv(t)

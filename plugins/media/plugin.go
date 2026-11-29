@@ -25,7 +25,7 @@ const (
 	maxUpload = 10 << 20 // bytes of image data
 	// The request body limit leaves room for multipart framing.
 	maxRequest = maxUpload + 1<<20
-	maxPixels  = 50_000_000
+	maxPixels  = 24_000_000
 
 	// Total stored bytes allowed per uploader: a low-privilege account must not
 	// be able to fill the disk.
@@ -38,17 +38,23 @@ const (
 )
 
 type Plugin struct {
-	db    *sql.DB
-	files sdk.Files
-	h     sdk.Host
-	now   func() time.Time
-	sem   chan struct{} // bounds in-memory uploads: 1 GB host
-	quota int64         // per-uploader byte quota
-	dc    dimCache
+	db        *sql.DB
+	files     sdk.Files
+	h         sdk.Host
+	now       func() time.Time
+	sem       chan struct{} // bounds in-memory uploads: 1 GB host
+	resizeSem chan struct{} // serializes image decoding/resizing on 1 CPU / 1 GB RAM
+	quota     int64         // per-uploader byte quota
+	dc        dimCache
 }
 
 func New() *Plugin {
-	return &Plugin{now: time.Now, sem: make(chan struct{}, 2), quota: defaultQuota}
+	return &Plugin{
+		now:       time.Now,
+		sem:       make(chan struct{}, 2),
+		resizeSem: make(chan struct{}, 1),
+		quota:     defaultQuota,
+	}
 }
 
 func (p *Plugin) Manifest() sdk.Manifest {

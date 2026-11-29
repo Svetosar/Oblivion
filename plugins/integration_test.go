@@ -121,9 +121,9 @@ func TestWholeSystem(t *testing.T) {
 	resp, b = do("PUT", "/api/v1/content/settings", js(map[string]string{"site_title": "Дневник", "site_description": "Заметки", "base_url": "https://example.com", "content_lang": "ru"}), "application/json", nil)
 	expect(resp, b, 200)
 
-	img := image.NewRGBA(image.Rect(0, 0, 40, 30))
-	for x := 0; x < 40; x++ {
-		img.Set(x, x%30, color.RGBA{200, 10, 10, 255})
+	img := image.NewRGBA(image.Rect(0, 0, 1200, 800))
+	for x := 0; x < 1200; x++ {
+		img.Set(x, x%800, color.RGBA{200, 10, 10, 255})
 	}
 	var pngBytes bytes.Buffer
 	_ = png.Encode(&pngBytes, img)
@@ -141,7 +141,7 @@ func TestWholeSystem(t *testing.T) {
 		Width, Height int
 	}
 	_ = json.Unmarshal(b, &media)
-	if media.Width != 40 || media.Height != 30 {
+	if media.Width != 1200 || media.Height != 800 {
 		t.Fatalf("media: %+v", media)
 	}
 
@@ -207,7 +207,8 @@ func TestWholeSystem(t *testing.T) {
 		`<html lang="ru">`, "<title>Море — Дневник</title>",
 		`<link rel="canonical" href="https://example.com/posts/more">`,
 		`<meta property="og:image" content="https://example.com` + media.URL + `">`,
-		`width="40" height="30" decoding="async"`, // the media plugin's filter ran through the content plugin (the first image is eager)
+		`width="1200" height="800"`, `srcset="` + strings.TrimSuffix(media.URL, ".png") + `-480.png 480w, ` + strings.TrimSuffix(media.URL, ".png") + `-960.png 960w, ` + media.URL + ` 1200w"`,
+		`sizes="(max-width: 800px) 100vw, 896px"`, `decoding="async"`,
 		"<h2>Раздел</h2>", `"@type":"NewsArticle"`,
 	} {
 		if !strings.Contains(page, need) {
@@ -260,7 +261,7 @@ func TestWholeSystem(t *testing.T) {
 	for _, need := range []string{
 		`<meta property="og:image" content="https://example.com` + media.URL + `">`,
 		`<link rel="preload" as="image" href="` + media.URL + `">`,
-		`width="40" height="30" decoding="async" fetchpriority="high"`,
+		`width="1200" height="800"`, `srcset="` + strings.TrimSuffix(media.URL, ".png") + `-480.png 480w`, `decoding="async" fetchpriority="high"`,
 		`"articleSection":"Наука"`, `"@type":"NewsArticle"`,
 		`<figcaption>Фото архива</figcaption>`,
 	} {

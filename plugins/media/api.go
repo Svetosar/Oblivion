@@ -147,22 +147,47 @@ func (p *Plugin) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clean, err := strip(kind, data)
+	data = nil // release raw upload bytes before decoding
 	if err != nil {
 		sdk.WriteError(w, http.StatusBadRequest, "invalid or corrupt image")
 		return
 	}
 	cfg, _, err := image.DecodeConfig(bytesReader(clean))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width*cfg.Height > maxPixels {
-		sdk.WriteError(w, http.StatusBadRequest, "invalid image or too many pixels")
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxPixels {
+		sdk.WriteError(w, http.StatusBadRequest, "image has too many pixels (max 24 megapixels)")
 		return
 	}
+	orient := readOrientation(kind, clean)
+	dispW, dispH := displayDims(cfg.Width, cfg.Height, orient)
 
 	var used int64
-	if err := p.db.QueryRowContext(r.Context(), `SELECT COALESCE(SUM(size), 0) FROM media_items WHERE uploader_id = ?`, pr.UserID).Scan(&used); err != nil {
+	if err := p.db.QueryRowContext(r.Context(), `SELECT COALESCE(SUM(size + variants_size), 0) FROM media_items WHERE uploader_id = ?`, pr.UserID).Scan(&used); err != nil {
 		p.internalErr(w, "quota query", err)
 		return
 	}
 	if used+int64(len(clean)) > p.quota {
+		sdk.WriteError(w, http.StatusRequestEntityTooLarge, "storage quota exceeded: delete some images first")
+		return
+	}
+
+	select {
+	case p.resizeSem <- struct{}{}:
+	case <-r.Context().Done():
+		return
+	}
+	variants, err := makeVariants(kind, clean, cfg.Width, cfg.Height, orient)
+	<-p.resizeSem
+	if err != nil {
+		sdk.WriteError(w, http.StatusBadRequest, "invalid or corrupt image")
+		return
+	}
+	var varBytes int64
+	suffixes := make([]string, len(variants))
+	for i, v := range variants {
+		varBytes += int64(len(v.data))
+		suffixes[i] = v.suffix
+	}
+	if used+int64(len(clean))+varBytes > p.quota {
 		sdk.WriteError(w, http.StatusRequestEntityTooLarge, "storage quota exceeded: delete some images first")
 		return
 	}
@@ -172,27 +197,49 @@ func (p *Plugin) handleUpload(w http.ResponseWriter, r *http.Request) {
 		p.internalErr(w, "random name", err)
 		return
 	}
-	name := hex.EncodeToString(rnd[:]) + kind.ext
-	f, err := p.files.Create(name)
-	if err != nil {
-		p.internalErr(w, "create file", err)
+	base := hex.EncodeToString(rnd[:])
+	name := base + kind.ext
+
+	var written []string
+	cleanupFiles := func() {
+		for _, fn := range written {
+			_ = p.files.Remove(fn)
+		}
+	}
+	writeStored := func(fn string, b []byte) error {
+		f, err := p.files.Create(fn)
+		if err != nil {
+			return err
+		}
+		_, werr := f.Write(b)
+		if cerr := f.Close(); werr == nil {
+			werr = cerr
+		}
+		if werr != nil {
+			_ = p.files.Remove(fn)
+			return werr
+		}
+		written = append(written, fn)
+		return nil
+	}
+
+	if err := writeStored(name, clean); err != nil {
+		p.internalErr(w, "write file", err)
 		return
 	}
-	_, werr := f.Write(clean)
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr != nil {
-		_ = p.files.Remove(name)
-		p.internalErr(w, "write file", werr)
-		return
+	for _, v := range variants {
+		if err := writeStored(base+"-"+v.suffix, v.data); err != nil {
+			cleanupFiles()
+			p.internalErr(w, "write variant file", err)
+			return
+		}
 	}
 	now := p.now().Unix()
 	res, err := p.db.ExecContext(r.Context(),
-		`INSERT INTO media_items(stored_name, filename, mime, size, width, height, uploader_id, created_at) VALUES (?,?,?,?,?,?,?,?)`,
-		name, cleanFilename(filename), kind.mime, len(clean), cfg.Width, cfg.Height, pr.UserID, now)
+		`INSERT INTO media_items(stored_name, filename, mime, size, width, height, uploader_id, created_at, variants, variants_size) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		name, cleanFilename(filename), kind.mime, len(clean), dispW, dispH, pr.UserID, now, strings.Join(suffixes, ","), varBytes)
 	if err != nil {
-		_ = p.files.Remove(name)
+		cleanupFiles()
 		p.internalErr(w, "insert media", err)
 		return
 	}
@@ -249,7 +296,9 @@ func (p *Plugin) handleDelete(w http.ResponseWriter, r *http.Request) {
 		sdk.WriteError(w, http.StatusBadRequest, "invalid id")
 		return
 	}
-	it, name, err := scan(p.db.QueryRowContext(r.Context(), `SELECT `+cols+` FROM media_items WHERE id = ?`, id))
+	var uploaderID int64
+	var name, variants string
+	err = p.db.QueryRowContext(r.Context(), `SELECT stored_name, uploader_id, variants FROM media_items WHERE id = ?`, id).Scan(&name, &uploaderID, &variants)
 	if errors.Is(err, sql.ErrNoRows) {
 		sdk.WriteError(w, http.StatusNotFound, "not found")
 		return
@@ -258,7 +307,7 @@ func (p *Plugin) handleDelete(w http.ResponseWriter, r *http.Request) {
 		p.internalErr(w, "load media", err)
 		return
 	}
-	if it.UploaderID != pr.UserID && !pr.Can(permManage) {
+	if uploaderID != pr.UserID && !pr.Can(permManage) {
 		sdk.WriteError(w, http.StatusForbidden, "forbidden")
 		return
 	}
@@ -270,10 +319,21 @@ func (p *Plugin) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if err := p.files.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		p.h.Log().Error("remove media file", "err", err)
 	}
+	if variants != "" {
+		base, _, _ := strings.Cut(name, ".")
+		for _, suffix := range strings.Split(variants, ",") {
+			if suffix == "" {
+				continue
+			}
+			if err := p.files.Remove(base + "-" + suffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				p.h.Log().Error("remove media variant", "err", err)
+			}
+		}
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-var servedName = regexp.MustCompile(`^[0-9a-f]{32}\.(jpg|png|gif|webp)$`)
+var servedName = regexp.MustCompile(`^[0-9a-f]{32}(?:-(?:480|960|1600))?\.(jpg|png|gif|webp)$`)
 
 var mimeByExt = map[string]string{".jpg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp"}
 
