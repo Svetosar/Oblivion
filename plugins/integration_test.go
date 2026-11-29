@@ -208,7 +208,7 @@ func TestWholeSystem(t *testing.T) {
 		`<link rel="canonical" href="https://example.com/posts/more">`,
 		`<meta property="og:image" content="https://example.com` + media.URL + `">`,
 		`width="40" height="30" decoding="async"`, // the media plugin's filter ran through the content plugin (the first image is eager)
-		"<h2>Раздел</h2>", `"@type":"BlogPosting"`,
+		"<h2>Раздел</h2>", `"@type":"NewsArticle"`,
 	} {
 		if !strings.Contains(page, need) {
 			t.Errorf("page lacks %q:\n%s", need, page)
@@ -224,6 +224,49 @@ func TestWholeSystem(t *testing.T) {
 	}
 	if vary := strings.Join(rr.Header.Values("Vary"), ","); !strings.Contains(vary, "Accept-Language") || !strings.Contains(vary, "Accept-Encoding") {
 		t.Errorf("Vary = %q", vary)
+	}
+
+	// 2b. Newspaper flow: rubric + cover_media + placement=1, verified end-to-end with media filter.
+	resp, b = do("POST", "/api/v1/content/rubrics", js(map[string]string{"name": "Наука", "color": "teal"}), "application/json", nil)
+	expect(resp, b, 201)
+	var rub struct {
+		ID   int64  `json:"id"`
+		Slug string `json:"slug"`
+	}
+	_ = json.Unmarshal(b, &rub)
+	coverName := strings.TrimPrefix(media.URL, "/media/")
+	coverPost := map[string]any{
+		"kind": "post", "title": "Экспедиция", "slug": "ekspeditsiya", "status": "published",
+		"body_md": "Подробности экспедиции.", "rubric_id": rub.ID, "dek": "Важное открытие",
+		"cover_media": coverName, "cover_caption": "Фото архива", "placement": 1,
+	}
+	resp, b = do("POST", "/api/v1/content/items", js(coverPost), "application/json", nil)
+	expect(resp, b, 201)
+
+	req2, _ := http.NewRequest("GET", ts.URL+"/posts/ekspeditsiya", nil)
+	req2.Header.Set("Accept-Encoding", "gzip")
+	req2.Header.Set("Accept-Language", "ru-RU,ru;q=0.9")
+	rr2, err := reader.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rr2.Body.Close()
+	zr2, err := gzip.NewReader(rr2.Body)
+	if err != nil {
+		t.Fatalf("cover post not gzipped: %v", err)
+	}
+	coverPageB, _ := io.ReadAll(zr2)
+	coverPage := string(coverPageB)
+	for _, need := range []string{
+		`<meta property="og:image" content="https://example.com` + media.URL + `">`,
+		`<link rel="preload" as="image" href="` + media.URL + `">`,
+		`width="40" height="30" decoding="async" fetchpriority="high"`,
+		`"articleSection":"Наука"`, `"@type":"NewsArticle"`,
+		`<figcaption>Фото архива</figcaption>`,
+	} {
+		if !strings.Contains(coverPage, need) {
+			t.Errorf("cover post lacks %q:\n%s", need, coverPage)
+		}
 	}
 
 	// 4. The image itself, the machine-readable surfaces, and what must not exist.

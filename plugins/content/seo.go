@@ -5,9 +5,11 @@ package content
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"html"
 	"html/template"
 	"net/http"
@@ -92,6 +94,7 @@ func ogImage(htmlIn string) string {
 // head is everything the theme puts into <head> besides the stylesheet.
 type head struct {
 	Title, Description, Canonical, RSS string
+	RubricRSS, RubricRSSTitle          string
 	OG                                 *openGraph
 	JSONLD                             template.HTML // a complete <script type="application/ld+json"> element
 }
@@ -163,6 +166,21 @@ func (p *Plugin) handleSitemap(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
+		rRows, err := p.db.QueryContext(r.Context(), `SELECT slug FROM content_rubrics ORDER BY position, id`)
+		if err != nil {
+			return nil, err
+		}
+		defer rRows.Close()
+		for rRows.Next() {
+			var slug string
+			if err := rRows.Scan(&slug); err != nil {
+				return nil, err
+			}
+			set.URLs = append(set.URLs, urlEntry{Loc: st.BaseURL + "/rubric/" + slug})
+		}
+		if err := rRows.Err(); err != nil {
+			return nil, err
+		}
 		out, err := xml.MarshalIndent(set, "", "  ")
 		return append([]byte(xml.Header), out...), err
 	})
@@ -216,54 +234,111 @@ func (p *Plugin) handleFeed(w http.ResponseWriter, r *http.Request) {
 		p.notFound(w, r)
 		return
 	}
+	ui := langRU
+	if st.ContentLang == "en" {
+		ui = langEN
+	}
+	title := st.SiteTitle
+	if title == "" {
+		title = ui.DefaultTitle
+	}
+	desc := st.SiteDescription
+	if desc == "" {
+		desc = title
+	}
 	out, err := p.cachedDoc("feed", func() ([]byte, error) {
-		rows, err := p.db.QueryContext(r.Context(),
-			`SELECT slug, title, body_html, lead, published_at FROM content_items WHERE kind = 'post' AND status = 'published'
-			 ORDER BY published_at DESC, id DESC LIMIT 20`)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		ui := langRU
-		if st.ContentLang == "en" {
-			ui = langEN
-		}
-		title := st.SiteTitle
-		if title == "" {
-			title = ui.DefaultTitle
-		}
-		ch := rssChannel{Title: title, Link: st.BaseURL + "/", Description: st.SiteDescription, Language: st.ContentLang,
-			AtomLink: atomLink{Href: st.BaseURL + "/feed.xml", Rel: "self", Type: "application/rss+xml"}}
-		if ch.Description == "" {
-			ch.Description = title
-		}
-		var newest int64
-		for rows.Next() {
-			var slug, t, body, lead string
-			var pub int64
-			if err := rows.Scan(&slug, &t, &body, &lead, &pub); err != nil {
-				return nil, err
-			}
-			body = p.finalHTML(r.Context(), body)
-			link := st.BaseURL + "/posts/" + slug
-			ch.Items = append(ch.Items, rssItem{Title: t, Link: link, GUID: link, PubDate: time.Unix(pub, 0).UTC().Format(time.RFC1123Z),
-				Description: excerpt(lead, 300), Content: absolutize(body, st.BaseURL)})
-			newest = max(newest, pub)
-		}
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-		if newest > 0 {
-			ch.LastBuildDate = time.Unix(newest, 0).UTC().Format(time.RFC1123Z)
-		}
-		out, err := xml.MarshalIndent(rssDoc{Version: "2.0", Channel: ch}, "", "  ")
-		return append([]byte(xml.Header), out...), err
+		return p.buildFeed(r.Context(), st, title, st.BaseURL+"/", st.BaseURL+"/feed.xml", desc,
+			`kind = 'post' AND status = 'published'`)
 	})
 	if err != nil {
 		p.internalErr(w, "feed", err)
 		return
 	}
 	serveBytes(w, r, "application/rss+xml; charset=utf-8", out, "")
+}
+
+func (p *Plugin) handleRubricFeed(w http.ResponseWriter, r *http.Request) {
+	st := p.settings(r.Context())
+	if st.BaseURL == "" {
+		p.notFound(w, r)
+		return
+	}
+	slug := r.PathValue("slug")
+	if !slugRe.MatchString(slug) || len(slug) > maxRubricSlug {
+		p.notFound(w, r)
+		return
+	}
+	var rubID int64
+	var rubName string
+	err := p.db.QueryRowContext(r.Context(), `SELECT id, name FROM content_rubrics WHERE slug = ?`, slug).Scan(&rubID, &rubName)
+	if errors.Is(err, sql.ErrNoRows) {
+		p.notFound(w, r)
+		return
+	}
+	if err != nil {
+		p.internalErr(w, "load rubric feed", err)
+		return
+	}
+	ui := langRU
+	if st.ContentLang == "en" {
+		ui = langEN
+	}
+	siteTitle := st.SiteTitle
+	if siteTitle == "" {
+		siteTitle = ui.DefaultTitle
+	}
+	title := rubName + " — " + siteTitle
+	link := st.BaseURL + "/rubric/" + slug
+	self := link + "/feed.xml"
+	out, err := p.cachedDoc("feed:rubric:"+slug, func() ([]byte, error) {
+		return p.buildFeed(r.Context(), st, title, link, self, title,
+			`kind = 'post' AND status = 'published' AND rubric_id = ?`, rubID)
+	})
+	if err != nil {
+		p.internalErr(w, "rubric feed", err)
+		return
+	}
+	serveBytes(w, r, "application/rss+xml; charset=utf-8", out, "")
+}
+
+func (p *Plugin) buildFeed(ctx context.Context, st settings, title, link, selfURL, desc, whereSQL string, args ...any) ([]byte, error) {
+	rows, err := p.db.QueryContext(ctx,
+		`SELECT slug, title, body_html, lead, dek, cover_media, published_at FROM content_items WHERE `+whereSQL+`
+		 ORDER BY published_at DESC, id DESC LIMIT 20`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ch := rssChannel{Title: title, Link: link, Description: desc, Language: st.ContentLang,
+		AtomLink: atomLink{Href: selfURL, Rel: "self", Type: "application/rss+xml"}}
+	var newest int64
+	for rows.Next() {
+		var slug, t, body, lead, dek, cover string
+		var pub int64
+		if err := rows.Scan(&slug, &t, &body, &lead, &dek, &cover, &pub); err != nil {
+			return nil, err
+		}
+		body = p.finalHTML(ctx, body)
+		if cover != "" && coverRe.MatchString(cover) {
+			body = `<figure><img src="/media/` + cover + `" alt="` + html.EscapeString(t) + `"></figure>` + body
+		}
+		itemDesc := strings.TrimSpace(dek)
+		if itemDesc == "" {
+			itemDesc = excerpt(lead, 300)
+		}
+		itemLink := st.BaseURL + "/posts/" + slug
+		ch.Items = append(ch.Items, rssItem{Title: t, Link: itemLink, GUID: itemLink, PubDate: time.Unix(pub, 0).UTC().Format(time.RFC1123Z),
+			Description: itemDesc, Content: absolutize(body, st.BaseURL)})
+		newest = max(newest, pub)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if newest > 0 {
+		ch.LastBuildDate = time.Unix(newest, 0).UTC().Format(time.RFC1123Z)
+	}
+	out, err := xml.MarshalIndent(rssDoc{Version: "2.0", Channel: ch}, "", "  ")
+	return append([]byte(xml.Header), out...), err
 }
 
 // docCache keeps rendered sitemap/feed documents. Any write to content or

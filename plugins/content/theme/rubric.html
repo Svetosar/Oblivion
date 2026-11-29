@@ -1,0 +1,9 @@
+{{define "main"}}
+<header class="rubric-head">
+<h1 class="h-rubric r-{{.Rubric.Color}}"><i class="r-dot" aria-hidden="true"></i>{{.Rubric.Name}}</h1>
+{{with .RubricFeedURL}}<a class="rss-pill" href="{{.}}"{{$.UIAttr}}>{{$.UI.RubricFeed}}</a>{{end}}
+</header>
+{{if .Posts}}<div class="panel">{{range .Posts}}{{template "row" (rowData . $.ContentLang)}}{{end}}</div>
+{{else}}<p{{.UIAttr}}>{{.UI.NothingYet}}</p>{{end}}
+<nav class="pager"{{.UIAttr}}>{{if .Newer}}<a href="{{.Newer}}" rel="prev">{{.UI.Newer}}</a>{{end}}{{if .Older}}<a href="{{.Older}}" rel="next">{{.UI.Older}}</a>{{end}}</nav>
+{{end}}

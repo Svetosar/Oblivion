@@ -1,19 +1,56 @@
 {{define "main"}}
+{{if not .Newer}}
 <h1 class="sr-only">{{.SiteTitle}}</h1>
 {{with .SiteDescription}}<p class="tagline" lang="{{$.ContentLang}}">{{.}}</p>{{end}}
-{{if and .Posts (not .Newer)}}{{with index .Posts 0}}<article class="lead" lang="{{$.ContentLang}}">
+{{with .Lead}}
+<section class="hero-grid{{if not $.Important}} hero-solo{{end}}">
+<article class="hero-main lead-card" lang="{{$.ContentLang}}">
+{{$slug := .Slug}}{{with .CoverHTML}}<a class="lead-img" href="/posts/{{$slug}}" tabindex="-1" aria-hidden="true">{{.}}</a>{{end}}
+<div class="lead-kicker">
+<span class="lead-badge"{{$.UIAttr}}>{{$.UI.MainBadge}}</span>
+{{with .Rubric}}<a class="r-tag r-{{.Color}}" href="/rubric/{{.Slug}}"><i class="r-dot" aria-hidden="true"></i>{{.Name}}</a>{{end}}
+</div>
 <h2 class="h-lead"><a href="/posts/{{.Slug}}">{{.Title}}</a></h2>
-{{with .Excerpt}}<p class="dek">{{.}}</p>{{end}}
-<p class="meta"><time datetime="{{date .PublishedAt}}">{{date .PublishedAt}}</time></p>
+{{with .Dek}}<p class="dek">{{.}}</p>{{end}}
+<p class="meta"><span><time datetime="{{.DateISO}}">{{.DateText}}</time></span></p>
+</article>
+{{if $.Important}}
+<aside class="hero-side" aria-label="{{$.UI.Important}}">
+<h2 class="side-head"{{$.UIAttr}}>{{$.UI.Important}}</h2>
+<ul class="side-list">
+{{range $.Important}}<li>
+{{with .Rubric}}<a class="r-tag r-{{.Color}}" href="/rubric/{{.Slug}}"><i class="r-dot" aria-hidden="true"></i>{{.Name}}</a>{{end}}
+<h3 class="h-side"><a href="/posts/{{.Slug}}">{{.Title}}</a></h3>
+<time datetime="{{.DateISO}}">{{.DateText}}</time>
+</li>{{end}}
+</ul>
+</aside>
+{{end}}
+</section>
+{{end}}
+{{range .RubricBlocks}}
+<section class="rubric-sec">
+<div class="sec-head">
+<h2 class="sec r-{{.Rubric.Color}}"><a class="r-head" href="/rubric/{{.Rubric.Slug}}"><i class="r-dot" aria-hidden="true"></i>{{.Rubric.Name}}</a></h2>
+<a class="sec-all" href="/rubric/{{.Rubric.Slug}}"{{$.UIAttr}}>{{$.UI.AllInRubric}} →</a>
+</div>
+<div class="cards-3">
+{{range .Posts}}{{$slug := .Slug}}<article class="card" lang="{{$.ContentLang}}">
+{{with .CoverHTML}}<a class="card-img" href="/posts/{{$slug}}" tabindex="-1" aria-hidden="true">{{.}}</a>{{end}}
+<h3 class="h-card"><a href="/posts/{{.Slug}}">{{.Title}}</a></h3>
+{{with .Dek}}<p class="card-dek">{{.}}</p>{{end}}
+<time datetime="{{.DateISO}}">{{.DateText}}</time>
 </article>{{end}}
-{{if gt (len .Posts) 1}}<h2 class="sec"{{.UIAttr}}>{{.UI.Latest}}</h2>
-<div class="panel">{{range slice .Posts 1}}{{template "row" (rowData . $.ContentLang)}}{{end}}</div>{{end}}
-{{else if .Posts}}<div class="panel">{{range .Posts}}{{template "row" (rowData . $.ContentLang)}}{{end}}</div>
-{{else}}<p{{$.UIAttr}}>{{$.UI.NothingYet}}</p>{{end}}
+</div>
+</section>
+{{end}}
+{{if .Posts}}
+<h2 class="sec"{{.UIAttr}}>{{.UI.Latest}}</h2>
+<div class="panel">{{range .Posts}}{{template "row" (rowData . $.ContentLang)}}{{end}}</div>
+{{else}}<p{{.UIAttr}}>{{.UI.NothingYet}}</p>{{end}}
+{{else}}
+<h1 class="h-page"{{.UIAttr}}>{{.PageTitle}}</h1>
+{{if .Posts}}<div class="panel">{{range .Posts}}{{template "row" (rowData . $.ContentLang)}}{{end}}</div>{{else}}<p{{.UIAttr}}>{{.UI.NothingYet}}</p>{{end}}
+{{end}}
 <nav class="pager"{{.UIAttr}}>{{if .Newer}}<a href="{{.Newer}}" rel="prev">{{.UI.Newer}}</a>{{end}}{{if .Older}}<a href="{{.Older}}" rel="next">{{.UI.Older}}</a>{{end}}</nav>
 {{end}}
-{{define "row"}}<article class="row" lang="{{.Lang}}">
-<h3 class="h-row"><a href="/posts/{{.Post.Slug}}">{{.Post.Title}}</a></h3>
-{{with .Post.Excerpt}}<p>{{.}}</p>{{end}}
-<time datetime="{{date .Post.PublishedAt}}">{{date .Post.PublishedAt}}</time>
-</article>{{end}}

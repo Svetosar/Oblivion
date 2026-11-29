@@ -1,9 +1,25 @@
 {{define "main"}}
 <article lang="{{.ContentLang}}">
 <header class="entry-head">
+{{with .ItemRubric}}<p class="entry-rubric"><a class="r-tag r-{{.Color}}" href="/rubric/{{.Slug}}"><i class="r-dot" aria-hidden="true"></i>{{.Name}}</a></p>{{end}}
 <h1>{{.Item.Title}}</h1>
-{{if eq .Item.Kind "post"}}<p class="meta"{{.UIAttr}}>{{with .Byline}}<b>{{$.UI.By}}: {{.}}</b>{{end}}<time datetime="{{date .Item.PublishedAt}}">{{date .Item.PublishedAt}}</time></p>{{end}}
+{{if eq .Item.Kind "post"}}{{with .Item.Dek}}<p class="dek">{{.}}</p>{{end}}{{end}}
+{{if eq .Item.Kind "post"}}<p class="meta"{{.UIAttr}}>{{with .Byline}}<span><b>{{$.UI.By}}: {{.}}</b></span>{{end}}{{if .PublishedText}}<span><time datetime="{{.PublishedISO}}">{{.PublishedText}}</time></span>{{end}}{{if .ReadMin}}<span>{{.ReadMin}} {{$.UI.MinRead}}</span>{{end}}</p>{{end}}
 </header>
+{{if eq .Item.Kind "post"}}{{with .CoverHTML}}<figure class="cover">{{.}}{{with $.Item.CoverCaption}}<figcaption>{{.}}</figcaption>{{end}}</figure>{{end}}{{end}}
 <div class="body">{{.Body}}</div>
 </article>
+{{if .Related}}
+<section class="related">
+<h2 class="sec"{{.UIAttr}}>{{.UI.MoreInRubric}}</h2>
+<div class="cards-3">
+{{range .Related}}{{$slug := .Slug}}<article class="card" lang="{{$.ContentLang}}">
+{{with .CoverHTML}}<a class="card-img" href="/posts/{{$slug}}" tabindex="-1" aria-hidden="true">{{.}}</a>{{end}}
+<h3 class="h-card"><a href="/posts/{{.Slug}}">{{.Title}}</a></h3>
+{{with .Dek}}<p class="card-dek">{{.}}</p>{{end}}
+<time datetime="{{.DateISO}}">{{.DateText}}</time>
+</article>{{end}}
+</div>
+</section>
+{{end}}
 {{end}}

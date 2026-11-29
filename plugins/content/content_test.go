@@ -538,7 +538,7 @@ func TestHeadMetadataWithBaseURL(t *testing.T) {
 	if err := json.Unmarshal([]byte(ld), &post); err != nil {
 		t.Fatalf("invalid JSON-LD %q: %v", ld, err)
 	}
-	if post["@type"] != "BlogPosting" || post["headline"] != "Заметка про море" || post["mainEntityOfPage"] != "https://example.com/posts/more" ||
+	if post["@type"] != "NewsArticle" || post["headline"] != "Заметка про море" || post["mainEntityOfPage"] != "https://example.com/posts/more" ||
 		post["inLanguage"] != "ru" || post["datePublished"] == nil {
 		t.Errorf("JSON-LD: %v", post)
 	}
