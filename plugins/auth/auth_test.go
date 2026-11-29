@@ -157,14 +157,51 @@ func TestSetupFlow(t *testing.T) {
 	admin := e.setupAdmin()
 	w := admin.do("GET", "/me", nil)
 	want(t, w, 200)
-	if got := decodeBody(t, w)["user"].(map[string]any)["username"]; got != "admin" {
-		t.Fatalf("me.username = %v", got)
+	meUser := decodeBody(t, w)["user"].(map[string]any)
+	if meUser["username"] != "admin" || meUser["default_byline"] != "" {
+		t.Fatalf("/me user: %v", meUser)
 	}
 	if decodeBody(t, c.do("GET", "/setup", nil))["available"] != false {
 		t.Fatal("setup must report unavailable once a user exists")
 	}
 	// Setup is single-use.
 	want(t, c.do("POST", "/setup", map[string]string{"token": "anything", "username": "evil", "password": adminPW}), 404)
+}
+
+func TestProfileDefaultByline(t *testing.T) {
+	e := newEnv(t)
+	c := e.setupAdmin()
+	c.createUser("alice", "author")
+
+	// Unauthenticated & missing CSRF are refused.
+	want(t, e.client("192.0.2.2").do("PUT", "/profile", map[string]string{"default_byline": "Marina K."}), 401)
+	savedCSRF := c.csrf
+	c.csrf = ""
+	want(t, c.do("PUT", "/profile", map[string]string{"default_byline": "Marina K."}), 403)
+	c.csrf = savedCSRF
+
+	// Reject bad format and login-matching nicknames.
+	for _, bad := range []string{"Иван", "a", strings.Repeat("a", 33), " Marina", "admin", "a.d.m.i.n", "Alice"} {
+		if w := c.do("PUT", "/profile", map[string]string{"default_byline": bad}); w.Code != 400 {
+			t.Errorf("default_byline %q: status %d, want 400: %s", bad, w.Code, w.Body)
+		}
+	}
+
+	// Valid nickname saves and reflects in /me; empty string clears it.
+	w := c.do("PUT", "/profile", map[string]string{"default_byline": "Marina K."})
+	want(t, w, 200)
+	if got := decodeBody(t, w)["default_byline"]; got != "Marina K." {
+		t.Fatalf("profile response: %v", got)
+	}
+	me := decodeBody(t, c.do("GET", "/me", nil))["user"].(map[string]any)
+	if me["default_byline"] != "Marina K." {
+		t.Fatalf("/me after update: %v", me)
+	}
+	want(t, c.do("PUT", "/profile", map[string]string{"default_byline": ""}), 200)
+	me = decodeBody(t, c.do("GET", "/me", nil))["user"].(map[string]any)
+	if me["default_byline"] != "" {
+		t.Fatalf("/me after clear: %v", me)
+	}
 }
 
 func TestSetupTokenExpiresAndRotates(t *testing.T) {

@@ -207,3 +207,42 @@ func TestPlacementIsAnEditorialDecision(t *testing.T) {
 	clear["version"] = cur["version"].(float64) + 1
 	want(t, e.do(alice, "PUT", path, clear), 403)
 }
+
+func TestListFiltersRubricAndSearch(t *testing.T) {
+	e := newEnv(t)
+	r1 := e.rubric(editor, "Город", "blue")
+	r2 := e.rubric(editor, "Море", "teal")
+	e.create(editor, "post", "Заметка про Море", "published", map[string]any{"rubric_id": r2["id"]})
+	e.create(editor, "post", "Морской порт в городе", "draft", map[string]any{"rubric_id": r1["id"]})
+	e.create(editor, "post", "Без рубрики", "published", nil)
+
+	list := func(qs string) []map[string]any {
+		t.Helper()
+		w := e.do(alice, "GET", "/api/v1/content/items?kind=post"+qs, nil)
+		want(t, w, 200)
+		var out []map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	r2ID := fmt.Sprint(int64(r2["id"].(float64)))
+	if got := list("&rubric_id=" + r2ID); len(got) != 1 || got[0]["title"] != "Заметка про Море" {
+		t.Fatalf("rubric_id filter: %v", got)
+	}
+	if got := list("&rubric_id=none"); len(got) != 1 || got[0]["title"] != "Без рубрики" {
+		t.Fatalf("rubric_id=none filter: %v", got)
+	}
+	for _, bad := range []string{"abc", "0", "-1"} {
+		want(t, e.do(alice, "GET", "/api/v1/content/items?rubric_id="+bad, nil), 400)
+	}
+	// Cyrillic case-insensitive search.
+	if got := list("&q=море"); len(got) != 1 || got[0]["title"] != "Заметка про Море" {
+		t.Fatalf("cyrillic search: %v", got)
+	}
+	if got := list("&status=draft&q=ПОРТ"); len(got) != 1 || got[0]["title"] != "Морской порт в городе" {
+		t.Fatalf("combined status+q: %v", got)
+	}
+	want(t, e.do(alice, "GET", "/api/v1/content/items?q="+strings.Repeat("а", 101), nil), 400)
+}

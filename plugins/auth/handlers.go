@@ -24,7 +24,10 @@ const (
 	maxBodyBytes  = 16 << 10
 )
 
-var usernameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{3,32}$`)
+var (
+	usernameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{3,32}$`)
+	bylineRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{1,31}$`)
+)
 
 type userView struct {
 	ID        int64  `json:"id"`
@@ -44,6 +47,7 @@ func (p *Plugin) registerRoutes() error {
 		{"POST /login", p.handleLogin},
 		{"POST /logout", p.handleLogout},
 		{"GET /me", p.handleMe},
+		{"PUT /profile", p.handleUpdateProfile},
 		{"POST /password", p.handlePassword},
 		{"GET /users", p.handleListUsers},
 		{"POST /users", p.handleCreateUser},
@@ -343,9 +347,54 @@ func (p *Plugin) handleMe(w http.ResponseWriter, r *http.Request) {
 	}
 	pr := s.principal
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user": map[string]any{"id": pr.UserID, "username": pr.Username, "role": pr.Roles[0], "perms": pr.Perms},
+		"user": map[string]any{
+			"id":             pr.UserID,
+			"username":       pr.Username,
+			"role":           pr.Roles[0],
+			"perms":          pr.Perms,
+			"default_byline": s.defaultByline,
+		},
 		"csrf": s.csrf,
 	})
+}
+
+func (p *Plugin) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
+	s, err := p.lookup(r)
+	if err != nil {
+		p.internalErr(w, "lookup session", err)
+		return
+	}
+	if s == nil {
+		writeErr(w, http.StatusUnauthorized, "not authenticated")
+		return
+	}
+	var in struct {
+		DefaultByline string `json:"default_byline"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.DefaultByline != "" {
+		if !bylineRe.MatchString(in.DefaultByline) || strings.TrimSpace(in.DefaultByline) != in.DefaultByline {
+			writeErr(w, http.StatusBadRequest, "nickname: 2-32 characters, Latin letters, digits, space . _ - ; it must start with a letter or digit")
+			return
+		}
+		taken, err := p.NameTaken(r.Context(), in.DefaultByline)
+		if err != nil {
+			p.h.Log().Error("check default byline", "err", err)
+			writeErr(w, http.StatusServiceUnavailable, "cannot check the nickname right now, try again in a moment")
+			return
+		}
+		if taken {
+			writeErr(w, http.StatusBadRequest, "this nickname matches a login name; pick another one")
+			return
+		}
+	}
+	if _, err := p.db.ExecContext(r.Context(), `UPDATE auth_users SET default_byline = ? WHERE id = ?`, in.DefaultByline, s.principal.UserID); err != nil {
+		p.internalErr(w, "update profile", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"default_byline": in.DefaultByline})
 }
 
 func (p *Plugin) handlePassword(w http.ResponseWriter, r *http.Request) {

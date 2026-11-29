@@ -98,9 +98,10 @@ func (p *Plugin) cleanupSessions(ctx context.Context) (int64, error) {
 }
 
 type sessionInfo struct {
-	principal *sdk.Principal
-	csrf      string
-	tokenHash []byte
+	principal     *sdk.Principal
+	csrf          string
+	tokenHash     []byte
+	defaultByline string
 }
 
 // lookup resolves the session cookie of r. A missing, unknown, expired or idle
@@ -112,15 +113,15 @@ func (p *Plugin) lookup(r *http.Request) (*sessionInfo, error) {
 	}
 	th := hashToken(c.Value)
 	var (
-		uid               int64
-		name, role, csrf  string
-		disabled          int
-		lastSeen, expires int64
+		uid                         int64
+		name, role, csrf, defByline string
+		disabled                    int
+		lastSeen, expires           int64
 	)
 	err = p.db.QueryRowContext(r.Context(), `
-		SELECT u.id, u.username, u.role, u.disabled, s.csrf, s.last_seen, s.expires_at
+		SELECT u.id, u.username, u.role, u.disabled, u.default_byline, s.csrf, s.last_seen, s.expires_at
 		FROM auth_sessions s JOIN auth_users u ON u.id = s.user_id
-		WHERE s.token_hash = ?`, th).Scan(&uid, &name, &role, &disabled, &csrf, &lastSeen, &expires)
+		WHERE s.token_hash = ?`, th).Scan(&uid, &name, &role, &disabled, &defByline, &csrf, &lastSeen, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -135,7 +136,7 @@ func (p *Plugin) lookup(r *http.Request) (*sessionInfo, error) {
 		// Best effort: a failed touch must not fail the request.
 		_, _ = p.db.ExecContext(r.Context(), `UPDATE auth_sessions SET last_seen = ? WHERE token_hash = ?`, now.Unix(), th)
 	}
-	return &sessionInfo{principal: principalFor(uid, name, role), csrf: csrf, tokenHash: th}, nil
+	return &sessionInfo{principal: principalFor(uid, name, role), csrf: csrf, tokenHash: th, defaultByline: defByline}, nil
 }
 
 func isSafeMethod(m string) bool {

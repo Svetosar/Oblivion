@@ -158,6 +158,23 @@ func (p *Plugin) handleList(w http.ResponseWriter, r *http.Request) {
 		}
 		where, args = append(where, "status = ?"), append(args, s)
 	}
+	if rid := q.Get("rubric_id"); rid != "" {
+		if rid == "none" {
+			where = append(where, "rubric_id IS NULL")
+		} else {
+			id, err := strconv.ParseInt(rid, 10, 64)
+			if err != nil || id <= 0 {
+				sdk.WriteError(w, http.StatusBadRequest, "invalid rubric_id")
+				return
+			}
+			where, args = append(where, "rubric_id = ?"), append(args, id)
+		}
+	}
+	search := strings.TrimSpace(q.Get("q"))
+	if utf8.RuneCountInString(search) > 100 {
+		sdk.WriteError(w, http.StatusBadRequest, "query too long")
+		return
+	}
 	limit, offset := 50, 0
 	if v, err := strconv.Atoi(q.Get("limit")); err == nil && v > 0 {
 		limit = min(v, 200)
@@ -165,15 +182,22 @@ func (p *Plugin) handleList(w http.ResponseWriter, r *http.Request) {
 	if v, err := strconv.Atoi(q.Get("offset")); err == nil && v > 0 {
 		offset = v
 	}
-	args = append(args, limit, offset)
+	querySuffix := " LIMIT ? OFFSET ?"
+	if search == "" {
+		args = append(args, limit, offset)
+	} else {
+		querySuffix = " LIMIT 5000"
+	}
 	rows, err := p.db.QueryContext(r.Context(),
 		`SELECT id, kind, slug, title, status, author_id, author_name, created_at, updated_at, published_at, rubric_id, placement
-		 FROM content_items WHERE `+strings.Join(where, " AND ")+` ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`, args...)
+		 FROM content_items WHERE `+strings.Join(where, " AND ")+` ORDER BY updated_at DESC, id DESC`+querySuffix, args...)
 	if err != nil {
 		p.internalErr(w, "list items", err)
 		return
 	}
 	defer rows.Close()
+	needle := strings.ToLower(search)
+	skipped := 0
 	out := []itemView{}
 	for rows.Next() {
 		var it itemView
@@ -182,6 +206,13 @@ func (p *Plugin) handleList(w http.ResponseWriter, r *http.Request) {
 			p.internalErr(w, "scan item", err)
 			return
 		}
+		if needle != "" && !strings.Contains(strings.ToLower(it.Title), needle) {
+			continue
+		}
+		if needle != "" && skipped < offset {
+			skipped++
+			continue
+		}
 		if pub.Valid {
 			it.PublishedAt = &pub.Int64
 		}
@@ -189,6 +220,9 @@ func (p *Plugin) handleList(w http.ResponseWriter, r *http.Request) {
 			it.RubricID = &rubric.Int64
 		}
 		out = append(out, it)
+		if needle != "" && len(out) >= limit {
+			break
+		}
 	}
 	if err := rows.Err(); err != nil {
 		p.internalErr(w, "list items", err)
