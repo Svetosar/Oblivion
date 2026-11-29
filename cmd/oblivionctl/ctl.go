@@ -39,8 +39,13 @@ const (
 	ctlName       = brand.Slug + "ctl"
 	containerName = brand.Slug
 	volumeName    = brand.Slug + "-data"
-	defaultImage  = "localhost/" + brand.Slug + ":dev"
 	defaultPort   = 8080
+)
+
+// Overridden via -ldflags on release builds.
+var (
+	defaultImage = "localhost/" + brand.Slug + ":dev"
+	version      = "dev"
 )
 
 // runner executes a command. The real one starts a process; tests record calls.
@@ -70,6 +75,7 @@ type state struct {
 	Engine string            `json:"engine"`
 	Image  string            `json:"image"`
 	Port   int               `json:"port"`
+	Memory string            `json:"memory,omitempty"`
 	Env    map[string]string `json:"env"`
 }
 
@@ -169,11 +175,42 @@ func (a *app) oneShotOn(ctx context.Context, st *state, volume string, stdin io.
 	return a.engineRun(ctx, st, stdin, stdout, append(args, appArgs...)...)
 }
 
+var memoryRe = regexp.MustCompile(`^(\d+)m$`)
+
+func parseMemoryMB(s string) (int, bool) {
+	m := memoryRe.FindStringSubmatch(s)
+	if m == nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(m[1])
+	return n, err == nil && n >= 256 && n <= 4096
+}
+
+func (a *app) ensureImage(ctx context.Context, st *state, ref string) error {
+	if err := a.probe(ctx, st, "image", "inspect", ref); err == nil {
+		return nil
+	}
+	if strings.HasPrefix(ref, "localhost/") {
+		return fmt.Errorf("image %s not found (build it with `make image`, or pass --image)", ref)
+	}
+	if err := a.engineRun(ctx, st, nil, a.out, "pull", ref); err != nil {
+		return fmt.Errorf("pull image %s: %w", ref, err)
+	}
+	return nil
+}
+
 func (st *state) serverArgs() []string {
+	mem := st.Memory
+	if mem == "" {
+		mem = "512m"
+	}
 	args := []string{"run", "-d", "--name", containerName, "--restart", "unless-stopped"}
 	args = append(args, hardening...)
-	args = append(args, "--memory", "512m", "--cpus", "1",
+	args = append(args, "--memory", mem, "--cpus", "1",
 		"-p", fmt.Sprintf("127.0.0.1:%d:8080", st.Port), "-v", volumeName+":/data")
+	if mb, ok := parseMemoryMB(mem); ok && mb <= 384 {
+		args = append(args, "-e", "GOMEMLIMIT=200MiB")
+	}
 	keys := make([]string, 0, len(st.Env))
 	for k := range st.Env {
 		keys = append(keys, k)
@@ -280,12 +317,15 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		return a.status(ctx)
 	case "logs":
 		return a.logs(ctx, rest)
+	case "version":
+		fmt.Fprintf(a.out, "%s %s (default image: %s)\n", ctlName, version, defaultImage)
+		return nil
 	}
 	return fmt.Errorf("unknown command %q; run `%s help`", cmd, ctlName)
 }
 
 const usage = `usage:
-  %[1]s install [--image REF] [--port N] [--engine podman|docker] [--admin LOGIN] [--proxy IPS] [--insecure-http] [--password-stdin]
+  %[1]s install [--image REF] [--port N] [--memory 512m] [--engine podman|docker] [--admin LOGIN] [--proxy IPS] [--insecure-http] [--password-stdin]
   %[1]s user list
   %[1]s user create LOGIN admin|editor|author [--password-stdin]
   %[1]s user reset-password LOGIN [--password-stdin]
@@ -298,6 +338,7 @@ const usage = `usage:
   %[1]s update [--image REF]                (backs up first; restores the old container if the new one does not start)
   %[1]s config show | set KEY=VALUE...      keys: SECURE_COOKIE, TRUSTED_PROXIES, LOG_LEVEL
   %[1]s status | logs [--tail N] [-f]
+  %[1]s version
 `
 
 func (a *app) detectEngine(want string) (string, error) {
@@ -323,6 +364,7 @@ func (a *app) install(ctx context.Context, args []string) error {
 	fs.SetOutput(a.errw)
 	image := fs.String("image", defaultImage, "image of the application")
 	port := fs.Int("port", defaultPort, "port on 127.0.0.1")
+	mem := fs.String("memory", "512m", "container memory limit (e.g. 384m for a 512 MB VPS, 512m default)")
 	engine := fs.String("engine", "", "podman or docker (default: whichever is installed, podman first)")
 	admin := fs.String("admin", "admin", "login of the first administrator")
 	proxy := fs.String("proxy", "", "reverse proxies whose X-Forwarded-For is trusted (IPs or CIDRs, comma-separated)")
@@ -340,6 +382,9 @@ func (a *app) install(ctx context.Context, args []string) error {
 	if !validPort(*port) {
 		return fmt.Errorf("port %d is out of range", *port)
 	}
+	if _, ok := parseMemoryMB(*mem); !ok {
+		return fmt.Errorf("memory %q must be between 256m and 4096m (for example 384m or 512m)", *mem)
+	}
 	if !loginRe.MatchString(*admin) {
 		return errors.New("login: 3-32 characters, letters, digits, . _ -, starting with a letter or digit")
 	}
@@ -355,7 +400,7 @@ func (a *app) install(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	st := &state{Engine: eng, Image: *image, Port: *port, Env: map[string]string{"SECURE_COOKIE": "true"}}
+	st := &state{Engine: eng, Image: *image, Port: *port, Memory: *mem, Env: map[string]string{"SECURE_COOKIE": "true"}}
 	if *insecure {
 		st.Env["SECURE_COOKIE"] = "false"
 	}
@@ -365,8 +410,8 @@ func (a *app) install(ctx context.Context, args []string) error {
 
 	step := func(format string, v ...any) { fmt.Fprintf(a.out, "• "+format+"\n", v...) }
 	step("checking the image %s", st.Image)
-	if err := a.probe(ctx, st, "image", "inspect", st.Image); err != nil {
-		return fmt.Errorf("image %s not found (build it with `make image`, or pass --image): %w", st.Image, err)
+	if err := a.ensureImage(ctx, st, st.Image); err != nil {
+		return err
 	}
 	step("preparing the data volume %s", volumeName)
 	if a.probe(ctx, st, "volume", "inspect", volumeName) != nil {
@@ -631,8 +676,8 @@ func (a *app) update(ctx context.Context, args []string) error {
 	if fs.NArg() != 0 || !validImage(*image) {
 		return errors.New("usage: update [--image REF]")
 	}
-	if err := a.probe(ctx, st, "image", "inspect", *image); err != nil {
-		return fmt.Errorf("image %s not found (build it with `make image`): %w", *image, err)
+	if err := a.ensureImage(ctx, st, *image); err != nil {
+		return err
 	}
 	saved := fmt.Sprintf("%s-pre-update-%s.tar.gz", brand.Slug, a.now().UTC().Format("20060102-150405"))
 	if err := a.backup(ctx, []string{saved}); err != nil {

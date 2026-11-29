@@ -721,3 +721,40 @@ func TestPluginCommandUsesOneShotAndValidatesID(t *testing.T) {
 		t.Errorf("expected one-shot plugin calls, got %v", h.eng.calls)
 	}
 }
+
+func TestInstallAutoPullsRemoteAndSetsLowMemoryProfile(t *testing.T) {
+	h := newHarness(t)
+	h.eng.script = func(c call) (string, error) {
+		if c.has("image", "inspect") {
+			return "", errors.New("not found locally")
+		}
+		return "", nil
+	}
+	h.stdin.WriteString(testPassword + "\n")
+	if err := h.do("install", "--image", "docker.io/example/oblivion:v0.1.0-alpha.1", "--memory", "384m", "--password-stdin"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.eng.find("pull", "docker.io/example/oblivion:v0.1.0-alpha.1")) != 1 {
+		t.Fatalf("expected pull for missing remote image: %v", h.eng.calls)
+	}
+	runs := h.eng.find("run", "-d")
+	if len(runs) != 1 || !runs[0].has("--memory", "384m") || !runs[0].has("-e", "GOMEMLIMIT=200MiB") {
+		t.Fatalf("expected --memory 384m and GOMEMLIMIT=200MiB: %v", runs)
+	}
+
+	// Localhost images are not pulled when missing.
+	h2 := newHarness(t)
+	h2.eng.script = func(c call) (string, error) {
+		if c.has("image", "inspect") {
+			return "", errors.New("not found")
+		}
+		return "", nil
+	}
+	h2.stdin.WriteString(testPassword + "\n")
+	if err := h2.do("install", "--password-stdin"); err == nil {
+		t.Fatal("expected error for missing localhost image")
+	}
+	if len(h2.eng.find("pull")) != 0 {
+		t.Fatalf("must not pull localhost image: %v", h2.eng.calls)
+	}
+}

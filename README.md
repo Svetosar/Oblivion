@@ -11,10 +11,17 @@ The public site and admin panel are in Russian.
 The helper `oblivionctl` runs on the host and drives Podman (or Docker). It never touches the database
 itself: every action on the data is a one-shot container of the same image.
 
+From a release on a Linux amd64 server (or build locally with `make image build`):
+
 ```sh
-make image build          # builds the image and bin/oblivion, bin/oblivionctl
-bin/oblivionctl install --admin YOUR_LOGIN --proxy 127.0.0.1
+curl -fLO https://github.com/Svetosar/Oblivion/releases/download/v0.1.0-alpha.1/oblivionctl-linux-amd64
+curl -fLO https://github.com/Svetosar/Oblivion/releases/download/v0.1.0-alpha.1/SHA256SUMS
+sha256sum -c SHA256SUMS
+chmod +x oblivionctl-linux-amd64
+./oblivionctl-linux-amd64 install --admin YOUR_LOGIN --proxy 127.0.0.1
 ```
+
+On a 512 MB VPS pass `--memory 384m` (automatically sets `GOMEMLIMIT=200MiB`). `oblivionctl` pulls the remote image if it is not present yet.
 
 `install` asks for the first administrator's password (no echo, standard input only), creates the volume,
 starts a hardened container (read-only, non-root, no capabilities, 512 MB, port bound to 127.0.0.1,
@@ -123,6 +130,39 @@ failregex = "msg":"sign-in blocked".*"kind":"network".*"client":"<HOST>"
 
 I have only checked the shape of the pattern against sample lines, not inside a running fail2ban. Test it with `fail2ban-regex`.
 The built-in throttle already slows guessing; fail2ban is an extra layer, not a requirement.
+
+## Reverse proxy (Caddy / Nginx)
+
+Terminate HTTPS in front of `127.0.0.1:8080`. Cookies use `__Host-`, so serve the site from the root of its own domain.
+
+**Caddy** (`/etc/caddy/Caddyfile`, automatic HTTPS + `X-Forwarded-For`):
+
+```caddyfile
+example.com {
+	reverse_proxy 127.0.0.1:8080
+}
+```
+
+**Nginx** (`/etc/nginx/sites-available/oblivion.conf`, with `client_max_body_size 12m` so 10 MB image uploads do not fail with `413`):
+
+```nginx
+server {
+	listen 443 ssl http2;
+	server_name example.com;
+	# ssl_certificate / ssl_certificate_key ...
+
+	client_max_body_size 12m;
+
+	location / {
+		proxy_pass http://127.0.0.1:8080;
+		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
+	}
+}
+```
+
+If you see a warning in `oblivionctl logs` about untrusted forwarding headers, set `TRUSTED_PROXIES` to the `client` address shown in that warning (`oblivionctl config set TRUSTED_PROXIES=<address>`).
 
 ## TLS notes
 
