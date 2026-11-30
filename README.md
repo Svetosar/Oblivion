@@ -1,5 +1,8 @@
 # Oblivion CMS (codename)
 
+> [!WARNING]
+> **AI-authored alpha software:** This project's code, tests, and documentation were written with AI assistance. It is in active alpha development—review the configuration, test it in a non-critical environment, and keep regular backups before relying on it in production.
+
 A small newspaper and editorial CMS. Go backend, React admin panel, everything is a plugin.
 One static binary, SQLite, no CGO. It runs on 1 CPU and 1 GB of RAM.
 License: AGPL-3.0-or-later. Status: beta, the plugin API (`sdk/`) is unstable.
@@ -29,14 +32,15 @@ restart `unless-stopped`) and waits for `/healthz`.
 
 - Put a reverse proxy with HTTPS in front of it. Cookies are marked `Secure` and do not work over plain HTTP.
   For a local try-out use `--insecure-http`.
-- Podman: to start the container after a reboot run `systemctl --user enable --now podman-restart.service`
-  and `loginctl enable-linger $USER`.
+- Podman: `install` automatically enables systemd `linger` and `podman-restart.service` so the container stays running after you close SSH and across reboots. If polkit denies `loginctl enable-linger`, `install` prints a `WARNING` with the one-time `sudo` command to run.
 
 Day-to-day commands:
 
 | Command | What it does |
 |---|---|
-| `oblivionctl status`, `logs [--tail N] [-f]` | state and container log |
+| `oblivionctl help [cmd]` | overview or detailed help for a specific command |
+| `oblivionctl start` / `stop` / `restart` | start, gracefully stop, or restart the container |
+| `oblivionctl status`, `logs [--tail N] [-f]` | state, health, and container log |
 | `oblivionctl user list` / `create LOGIN admin\|editor\|author` | accounts |
 | `oblivionctl user reset-password LOGIN` | lost password; works while the server runs |
 | `oblivionctl user disable LOGIN` / `enable LOGIN` | the last active administrator cannot be disabled |
@@ -49,6 +53,19 @@ Day-to-day commands:
 
 State of the helper is in `$XDG_CONFIG_HOME/oblivion/ctl.json` (mode 0600).
 After a password reset the sign-in throttle of that account may delay the next attempt for up to two minutes.
+
+## Install with Docker Compose
+
+A hardened Compose file is provided in [deploy/docker-compose.yml](deploy/docker-compose.yml) (works with both `docker compose` and `podman compose`):
+
+```sh
+curl -fLO https://raw.githubusercontent.com/Svetosar/Oblivion/main/deploy/docker-compose.yml
+docker compose up -d
+docker compose logs oblivion       # prints a one-time setup token while no user exists
+docker compose run --rm oblivion admin-path
+```
+
+Open the printed secret admin URL behind your HTTPS reverse proxy (or set `OBLIVION_SECURE_COOKIE=false` in `.env` for local HTTP testing) and create the first administrator with the setup token.
 
 ## Install by hand
 

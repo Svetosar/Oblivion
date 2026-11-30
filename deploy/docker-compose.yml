@@ -1,0 +1,34 @@
+# Official hardened Compose configuration for Oblivion CMS.
+# Works with both `docker compose` and `podman compose`.
+#
+# Quick start:
+#   docker compose up -d
+#   docker compose logs oblivion | grep setup_token
+#   docker compose run --rm oblivion admin-path
+
+services:
+  oblivion:
+    image: ${OBLIVION_IMAGE:-docker.io/svetosar/oblivion:v0.1.0-alpha.2}
+    container_name: oblivion
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - oblivion-data:/data
+    mem_limit: 512m
+    cpus: "1.0"
+    environment:
+      OBLIVION_TRUSTED_PROXIES: ${OBLIVION_TRUSTED_PROXIES:-127.0.0.1}
+      OBLIVION_SECURE_COOKIE: ${OBLIVION_SECURE_COOKIE:-true}
+      GOMEMLIMIT: ${GOMEMLIMIT:-256MiB}
+    # For a 512 MB RAM / 1 CPU VPS, replace the limits and GOMEMLIMIT above with:
+    # mem_limit: 384m
+    # GOMEMLIMIT: 200MiB
+
+volumes:
+  oblivion-data:
