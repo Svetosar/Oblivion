@@ -25,6 +25,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -65,6 +66,7 @@ type app struct {
 	now          func() time.Time
 	wait         func(time.Duration)
 	askPassword  func(prompt string) (string, error) // nil when no terminal is available
+	currentUser  func() string
 	healthTries  int
 	healthPeriod time.Duration
 }
@@ -222,26 +224,35 @@ func (st *state) serverArgs() []string {
 	return append(args, st.Image)
 }
 
-// startServer starts the container and waits until it answers. On failure it
-// removes the container, so that the next attempt starts clean.
-func (a *app) startServer(ctx context.Context, st *state) error {
-	if err := a.engineRun(ctx, st, nil, nil, st.serverArgs()...); err != nil {
-		return fmt.Errorf("start the container: %w", err)
-	}
+// waitHealthy polls /healthz until it answers or the retry budget runs out.
+func (a *app) waitHealthy(ctx context.Context, port int) error {
 	tries, period := a.healthTries, a.healthPeriod
 	if tries == 0 {
 		tries, period = 30, time.Second
 	}
 	var last error
 	for i := 0; i < tries; i++ {
-		if last = a.health(ctx, st.Port); last == nil {
+		if last = a.health(ctx, port); last == nil {
 			return nil
 		}
 		a.wait(period)
 	}
-	_ = a.engineRun(ctx, st, nil, a.errw, "logs", "--tail", "30", containerName)
-	_ = a.engineRun(ctx, st, nil, nil, "rm", "-f", containerName)
-	return fmt.Errorf("the server did not become healthy (%v); its last log lines are above", last)
+	return last
+}
+
+// startServer starts the container and waits until it answers. On failure it
+// removes the container, so that the next attempt starts clean.
+func (a *app) startServer(ctx context.Context, st *state) error {
+	if err := a.engineRun(ctx, st, nil, nil, st.serverArgs()...); err != nil {
+		return fmt.Errorf("start the container: %w", err)
+	}
+	if err := a.waitHealthy(ctx, st.Port); err == nil {
+		return nil
+	} else {
+		_ = a.engineRun(ctx, st, nil, a.errw, "logs", "--tail", "30", containerName)
+		_ = a.engineRun(ctx, st, nil, nil, "rm", "-f", containerName)
+		return fmt.Errorf("the server did not become healthy (%v); its last log lines are above", err)
+	}
 }
 
 // recreate replaces the running container (stop, remove, start) with one built
@@ -292,6 +303,9 @@ func (a *app) readPassword(login string, fromStdin bool) (string, error) {
 
 func (a *app) dispatch(ctx context.Context, args []string) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+		if len(args) >= 2 && args[0] == "help" {
+			return a.helpCmd(args[1])
+		}
 		fmt.Fprintf(a.out, usage, ctlName)
 		return nil
 	}
@@ -299,6 +313,12 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 	switch cmd {
 	case "install":
 		return a.install(ctx, rest)
+	case "start":
+		return a.start(ctx, rest)
+	case "stop":
+		return a.stop(ctx, rest)
+	case "restart":
+		return a.restart(ctx, rest)
 	case "user":
 		return a.user(ctx, rest)
 	case "plugin":
@@ -324,22 +344,209 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 	return fmt.Errorf("unknown command %q; run `%s help`", cmd, ctlName)
 }
 
-const usage = `usage:
-  %[1]s install [--image REF] [--port N] [--memory 512m] [--engine podman|docker] [--admin LOGIN] [--proxy IPS] [--insecure-http] [--password-stdin]
+const usage = `%[1]s — operator CLI for managing the container on the host
+
+Usage:
+  %[1]s <command> [arguments]
+
+Lifecycle:
+  install       Pull image, create volume & first admin, start the container
+  start         Start a stopped container and wait for /healthz
+  stop          Gracefully stop the running container
+  restart       Restart the container and wait for /healthz
+  update        Pull a new image, back up data, and recreate (auto-rollback on failure)
+  status        Show container state, health, port, image and engine
+  logs          Show container logs (--tail N, -f)
+
+Data & administration:
+  user          Manage accounts (list, create, reset-password, disable, enable)
+  plugin        List, enable or disable compiled-in plugins
+  admin-path    Print or rotate the secret admin panel URL prefix
+  backup        Create a consistent SQLite + media archive (.tar.gz)
+  restore       Restore from a backup archive (--replace to overwrite)
+  config        Show or change container settings (SECURE_COOKIE, TRUSTED_PROXIES, LOG_LEVEL)
+  version       Print CLI version and default image reference
+  help [cmd]    Show this help or detailed help for a command
+
+Examples:
+  %[1]s install --proxy 127.0.0.1
+  %[1]s help install
+  %[1]s backup /var/backups/cms.tar.gz
+`
+
+var cmdHelp = map[string]string{
+	"install": `%[1]s install — install and start the container
+
+Usage:
+  %[1]s install [--image REF] [--port N] [--memory 512m] [--engine podman|docker]
+                 [--admin LOGIN] [--proxy IPS] [--insecure-http] [--password-stdin]
+
+Flags:
+  --image REF       Container image reference (default: %[2]s)
+  --port N          Host port bound on 127.0.0.1 (default: 8080)
+  --memory SIZE     Container memory limit, 256m..4096m (default: 512m; use 384m on 512 MB VPS)
+  --engine NAME     podman or docker (default: auto-detect, podman first)
+  --admin LOGIN     First administrator login (default: admin)
+  --proxy IPS       Comma-separated trusted reverse proxy IPs or CIDRs
+  --insecure-http   Serve plain HTTP without Secure cookies (local testing only)
+  --password-stdin  Read administrator password from stdin instead of prompting
+
+For rootless Podman, install also enables systemd linger and podman-restart.service
+so the container keeps running after SSH logout and across reboots.
+`,
+	"start": `%[1]s start — start a stopped container
+
+Usage:
+  %[1]s start
+
+Starts the existing container and waits until /healthz responds.
+`,
+	"stop": `%[1]s stop — stop the running container
+
+Usage:
+  %[1]s stop
+
+Sends a graceful stop signal with a 20-second timeout.
+`,
+	"restart": `%[1]s restart — restart the container
+
+Usage:
+  %[1]s restart
+
+Restarts the container (20-second stop timeout) and waits until /healthz responds.
+`,
+	"user": `%[1]s user — manage CMS accounts inside the data volume
+
+Usage:
   %[1]s user list
   %[1]s user create LOGIN admin|editor|author [--password-stdin]
   %[1]s user reset-password LOGIN [--password-stdin]
   %[1]s user disable LOGIN | enable LOGIN
+`,
+	"plugin": `%[1]s plugin — list, enable or disable plugins
+
+Usage:
   %[1]s plugin list
   %[1]s plugin enable ID | disable ID
+
+Changes take effect after a container restart (%[1]s restart).
+`,
+	"admin-path": `%[1]s admin-path — show or rotate the hidden admin URL prefix
+
+Usage:
   %[1]s admin-path [--rotate]
+`,
+	"backup": `%[1]s backup — create a consistent backup archive (.tar.gz)
+
+Usage:
   %[1]s backup [FILE]
-  %[1]s restore FILE [--replace]            (--replace: overwrite existing data; it is saved first)
-  %[1]s update [--image REF]                (backs up first; restores the old container if the new one does not start)
-  %[1]s config show | set KEY=VALUE...      keys: SECURE_COOKIE, TRUSTED_PROXIES, LOG_LEVEL
-  %[1]s status | logs [--tail N] [-f]
+
+Without FILE, writes a timestamped archive in the current directory.
+`,
+	"restore": `%[1]s restore — restore database and media from a backup archive
+
+Usage:
+  %[1]s restore FILE [--replace]
+
+With --replace, overwrites existing data after saving a safety backup first.
+`,
+	"update": `%[1]s update — update the container image
+
+Usage:
+  %[1]s update [--image REF]
+
+Creates a backup before recreating the container, and restores the previous
+container automatically if the new one fails to pass /healthz.
+`,
+	"config": `%[1]s config — view or update container environment settings
+
+Usage:
+  %[1]s config show
+  %[1]s config set KEY=VALUE...
+
+Supported keys: SECURE_COOKIE (true|false), TRUSTED_PROXIES (IPs/CIDRs), LOG_LEVEL (debug|info|warn|error).
+Changing a setting recreates the container.
+`,
+	"status": `%[1]s status — show container status, health and configuration
+
+Usage:
+  %[1]s status
+`,
+	"logs": `%[1]s logs — print container logs
+
+Usage:
+  %[1]s logs [--tail N] [-f]
+`,
+	"version": `%[1]s version — print CLI version and default image
+
+Usage:
   %[1]s version
-`
+`,
+}
+
+func (a *app) helpCmd(cmd string) error {
+	tmpl, ok := cmdHelp[cmd]
+	if !ok {
+		return fmt.Errorf("unknown command %q; run `%s help`", cmd, ctlName)
+	}
+	if cmd == "install" {
+		fmt.Fprintf(a.out, tmpl, ctlName, defaultImage)
+	} else {
+		fmt.Fprintf(a.out, tmpl, ctlName)
+	}
+	return nil
+}
+
+func (a *app) start(ctx context.Context, args []string) error {
+	if len(args) != 0 {
+		return fmt.Errorf("unexpected argument %q", args[0])
+	}
+	st, err := a.loadState()
+	if err != nil {
+		return err
+	}
+	if err := a.engineRun(ctx, st, nil, nil, "start", containerName); err != nil {
+		return fmt.Errorf("start the container: %w", err)
+	}
+	if err := a.waitHealthy(ctx, st.Port); err != nil {
+		return fmt.Errorf("the server did not become healthy (%v)", err)
+	}
+	fmt.Fprintf(a.out, "started (http://127.0.0.1:%d)\n", st.Port)
+	return nil
+}
+
+func (a *app) stop(ctx context.Context, args []string) error {
+	if len(args) != 0 {
+		return fmt.Errorf("unexpected argument %q", args[0])
+	}
+	st, err := a.loadState()
+	if err != nil {
+		return err
+	}
+	if err := a.engineRun(ctx, st, nil, nil, "stop", "-t", "20", containerName); err != nil {
+		return fmt.Errorf("stop the container: %w", err)
+	}
+	fmt.Fprintln(a.out, "stopped")
+	return nil
+}
+
+func (a *app) restart(ctx context.Context, args []string) error {
+	if len(args) != 0 {
+		return fmt.Errorf("unexpected argument %q", args[0])
+	}
+	st, err := a.loadState()
+	if err != nil {
+		return err
+	}
+	if err := a.engineRun(ctx, st, nil, nil, "restart", "-t", "20", containerName); err != nil {
+		return fmt.Errorf("restart the container: %w", err)
+	}
+	if err := a.waitHealthy(ctx, st.Port); err != nil {
+		return fmt.Errorf("the server did not become healthy (%v)", err)
+	}
+	fmt.Fprintf(a.out, "restarted (http://127.0.0.1:%d)\n", st.Port)
+	return nil
+}
 
 func (a *app) detectEngine(want string) (string, error) {
 	if want != "" {
@@ -457,10 +664,44 @@ func (a *app) install(ctx context.Context, args []string) error {
 			"does not work over plain HTTP. Tell the application which proxy to trust:\n  "+ctlName+" config set TRUSTED_PROXIES=<proxy address>")
 	}
 	if eng == "podman" {
-		fmt.Fprintln(a.out, "To start the container after a reboot: systemctl --user enable --now podman-restart.service\n"+
-			"(and `loginctl enable-linger $USER` so it runs without a login session).")
+		a.setupPodmanLinger(ctx, step)
 	}
 	return nil
+}
+
+func (a *app) username() string {
+	if a.currentUser != nil {
+		if u := strings.TrimSpace(a.currentUser()); u != "" {
+			return u
+		}
+	}
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		return u.Username
+	}
+	return os.Getenv("USER")
+}
+
+func (a *app) setupPodmanLinger(ctx context.Context, step func(string, ...any)) {
+	if _, err := a.lookPath("loginctl"); err == nil {
+		if uname := a.username(); uname != "" {
+			var out strings.Builder
+			if err := a.runner.run(ctx, nil, &out, nil, "loginctl", "show-user", uname, "-p", "Linger", "--value"); err == nil && strings.TrimSpace(out.String()) == "yes" {
+				step("linger is already enabled for %s", uname)
+			} else if err := a.runner.run(ctx, nil, nil, nil, "loginctl", "enable-linger", uname); err == nil {
+				step("linger enabled (container stays running after SSH logout)")
+			} else {
+				fmt.Fprintf(a.out, "\nWARNING: linger is disabled — the container WILL STOP when you close SSH!\n"+
+					"  Run once with sudo: sudo loginctl enable-linger %s\n", uname)
+			}
+		}
+	}
+	if _, err := a.lookPath("systemctl"); err == nil {
+		if err := a.runner.run(ctx, nil, nil, nil, "systemctl", "--user", "enable", "--now", "podman-restart.service"); err == nil {
+			step("podman-restart.service enabled")
+		} else {
+			fmt.Fprintln(a.out, "To start the container after a reboot: systemctl --user enable --now podman-restart.service")
+		}
+	}
 }
 
 // user passes account commands to a one-shot container.
@@ -766,8 +1007,12 @@ func (a *app) status(ctx context.Context) error {
 	if err := a.health(ctx, st.Port); err != nil {
 		health = "not answering (" + err.Error() + ")"
 	}
+	stStr := strings.TrimSpace(state.String())
 	fmt.Fprintf(a.out, "container: %s\nhealth:    %s\naddress:   http://127.0.0.1:%d\nimage:     %s\nengine:    %s\n",
-		strings.TrimSpace(state.String()), health, st.Port, st.Image, st.Engine)
+		stStr, health, st.Port, st.Image, st.Engine)
+	if stStr != "running" {
+		fmt.Fprintf(a.out, "Run '%s start' to start it.\n", ctlName)
+	}
 	return nil
 }
 
