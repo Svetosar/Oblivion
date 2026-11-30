@@ -167,6 +167,7 @@ func (c *client) loginBody(user, pw string) map[string]any {
 				Trail: humanTrail(ent.targetX, ent.targetY),
 			}
 		}
+		c.e.now = c.e.now.Add(puzzleCooldown)
 	}
 	return body
 }

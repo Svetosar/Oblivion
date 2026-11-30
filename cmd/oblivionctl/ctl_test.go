@@ -758,3 +758,123 @@ func TestInstallAutoPullsRemoteAndSetsLowMemoryProfile(t *testing.T) {
 		t.Fatalf("must not pull localhost image: %v", h2.eng.calls)
 	}
 }
+
+func TestLifecycleStartStopRestartAndStatusHint(t *testing.T) {
+	h := newHarness(t)
+	h.install(t)
+
+	if err := h.do("stop"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.eng.find("stop", "-t", "20", containerName)) != 1 {
+		t.Fatalf("expected stop call, got %v", h.eng.calls)
+	}
+
+	// status when stopped must suggest start
+	h.eng.script = func(c call) (string, error) {
+		if c.has("inspect", "--format") {
+			return "exited\n", nil
+		}
+		return "", nil
+	}
+	h.out.Reset()
+	if err := h.do("status"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.out.String(), "Run 'oblivionctl start' to start it.") {
+		t.Fatalf("expected start hint in status output, got %q", h.out.String())
+	}
+
+	if err := h.do("start"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.eng.find("start", containerName)) != 1 {
+		t.Fatalf("expected start call, got %v", h.eng.calls)
+	}
+
+	if err := h.do("restart"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.eng.find("restart", "-t", "20", containerName)) != 1 {
+		t.Fatalf("expected restart call, got %v", h.eng.calls)
+	}
+}
+
+func TestHelpCommands(t *testing.T) {
+	h := newHarness(t)
+	if err := h.do("help"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.out.String(), "Lifecycle:") || !strings.Contains(h.out.String(), "restart") {
+		t.Fatalf("unexpected general help: %q", h.out.String())
+	}
+
+	h.out.Reset()
+	if err := h.do("help", "install"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.out.String(), "--memory SIZE") || !strings.Contains(h.out.String(), "linger") {
+		t.Fatalf("unexpected install help: %q", h.out.String())
+	}
+
+	if err := h.do("help", "nonexistent"); err == nil {
+		t.Fatal("expected error for unknown help topic")
+	}
+}
+
+func TestInstallPodmanLinger(t *testing.T) {
+	// Case 1: linger disabled -> enable-linger succeeds + podman-restart.service enabled.
+	h := newHarness(t)
+	h.app.currentUser = func() string { return "alice" }
+	h.eng.script = func(c call) (string, error) {
+		if c.has("volume", "inspect") {
+			return "", errors.New("no such volume")
+		}
+		if c.name == "loginctl" && c.has("show-user") {
+			return "no\n", nil
+		}
+		return "", nil
+	}
+	h.stdin.WriteString(testPassword + "\n")
+	if err := h.do("install", "--engine", "podman", "--password-stdin"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.out.String(), "linger enabled") {
+		t.Fatalf("expected linger enabled message, got %q", h.out.String())
+	}
+	var sawEnableLinger, sawSystemctl bool
+	for _, c := range h.eng.calls {
+		if c.name == "loginctl" && c.has("enable-linger", "alice") {
+			sawEnableLinger = true
+		}
+		if c.name == "systemctl" && c.has("--user", "enable", "--now", "podman-restart.service") {
+			sawSystemctl = true
+		}
+	}
+	if !sawEnableLinger || !sawSystemctl {
+		t.Fatalf("expected loginctl enable-linger and systemctl calls, got %v", h.eng.calls)
+	}
+
+	// Case 2: polkit denies enable-linger -> loud WARNING with sudo command.
+	h2 := newHarness(t)
+	h2.app.currentUser = func() string { return "alice" }
+	h2.eng.script = func(c call) (string, error) {
+		if c.has("volume", "inspect") {
+			return "", errors.New("no such volume")
+		}
+		if c.name == "loginctl" && c.has("show-user") {
+			return "no\n", nil
+		}
+		if c.name == "loginctl" && c.has("enable-linger") {
+			return "", errors.New("Interactive authentication required")
+		}
+		return "", nil
+	}
+	h2.stdin.WriteString(testPassword + "\n")
+	if err := h2.do("install", "--engine", "podman", "--password-stdin"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h2.out.String(), "WARNING: linger is disabled") || !strings.Contains(h2.out.String(), "sudo loginctl enable-linger alice") {
+		t.Fatalf("expected loud linger warning with sudo command, got %q", h2.out.String())
+	}
+}

@@ -31,12 +31,14 @@ export function Puzzle({
   const [dragging, setDragging] = useState(false);
   const [solved, setSolved] = useState(false);
   const startRef = useRef<{ clientX: number; t0: number; trail: TrailPoint[] } | null>(null);
+  const kbRef = useRef<{ t0: number; trail: TrailPoint[] } | null>(null);
 
   useEffect(() => {
     setX(0);
     setDragging(false);
     setSolved(false);
     startRef.current = null;
+    kbRef.current = null;
   }, [puzzleId]);
 
   const clamp = (v: number) => Math.max(0, Math.min(MAX_X, Math.round(v)));
@@ -81,6 +83,31 @@ export function Puzzle({
       setX(0);
     }
     startRef.current = null;
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (solved) return;
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      const step = e.shiftKey ? 12 : 6;
+      const nx = clamp(x + (e.key === "ArrowRight" ? step : -step));
+      if (!kbRef.current) {
+        kbRef.current = { t0: performance.now(), trail: [{ t: 0, x, y: 0 }] };
+      }
+      const t = Math.round(performance.now() - kbRef.current.t0);
+      if (kbRef.current.trail.length < 150) {
+        kbRef.current.trail.push({ t, x: nx, y: 0 });
+      }
+      setX(nx);
+    } else if ((e.key === "Enter" || e.key === " ") && x > 10 && kbRef.current) {
+      e.preventDefault();
+      const t = Math.round(performance.now() - kbRef.current.t0);
+      const trail = kbRef.current.trail;
+      trail.push({ t, x, y: 0 });
+      setSolved(true);
+      onSolve({ id: puzzleId, x, trail });
+      kbRef.current = null;
+    }
   };
 
   return (
@@ -133,6 +160,7 @@ export function Puzzle({
         onPointerMove={onMove}
         onPointerUp={onUp}
         onPointerCancel={onUp}
+        onKeyDown={onKeyDown}
         role="slider"
         aria-label="Перетащите ползунок, чтобы совместить пазл"
         aria-valuemin={0}

@@ -67,7 +67,7 @@ func handler(root fs.FS, prefix string, secureCookie bool) http.Handler {
 			HttpOnly: true,
 			Secure:   secureCookie,
 			SameSite: http.SameSiteStrictMode,
-			MaxAge:   86400,
+			MaxAge:   86400 * 30,
 		})
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(b)
