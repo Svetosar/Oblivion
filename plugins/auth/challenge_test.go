@@ -115,7 +115,8 @@ func TestPuzzleEscalationImagesAndTrajectory(t *testing.T) {
 		"puzzle":    puzzleAnswer{ID: ch.PuzzleID, X: step * 4, Trail: robotTrail},
 	}), 403)
 
-	// New challenge + valid human trajectory passes.
+	// New challenge + valid human trajectory passes (after puzzle cooldown).
+	e.now = e.now.Add(3 * time.Second)
 	want(t, c.login("admin", adminPW), 200)
 }
 
@@ -169,4 +170,33 @@ func TestPasswordSprayingRaisesDifficultyAndTriggersPuzzle(t *testing.T) {
 	if ch2.Difficulty != basePoWBits || ch2.PuzzleRequired {
 		t.Fatalf("expected baseline after window, got %+v", ch2)
 	}
+}
+
+func TestPuzzleGenerationRateLimit(t *testing.T) {
+	e := newEnv(t)
+	e.setupAdmin()
+	c := e.client("198.51.100.40")
+
+	for i := 0; i < puzzleFailThresh; i++ {
+		want(t, c.login("admin", "wrong-password-attempt"), 401)
+	}
+	want(t, c.do("GET", "/challenge", nil), 200)
+
+	// Immediate second puzzle request from the same IP is rate-limited.
+	w := c.do("GET", "/challenge", nil)
+	want(t, w, 429)
+	if w.Header().Get("Retry-After") != "2" {
+		t.Fatalf("Retry-After = %q, want 2", w.Header().Get("Retry-After"))
+	}
+
+	// Another IP is not affected.
+	other := e.client("198.51.100.41")
+	for i := 0; i < puzzleFailThresh; i++ {
+		want(t, other.login("admin", "wrong-password-attempt"), 401)
+	}
+	want(t, other.do("GET", "/challenge", nil), 200)
+
+	// After 2s cooldown, the first IP can request a puzzle again.
+	e.now = e.now.Add(puzzleCooldown)
+	want(t, c.do("GET", "/challenge", nil), 200)
 }

@@ -184,6 +184,11 @@ func (p *Plugin) handleChallenge(w http.ResponseWriter, r *http.Request) {
 		PuzzleRequired: p.puzzleRequired(ik, now),
 	}
 	if resp.PuzzleRequired {
+		if !p.puzzles.allowIP(ik, now) {
+			w.Header().Set("Retry-After", "2")
+			writeErr(w, http.StatusTooManyRequests, "too many puzzle requests")
+			return
+		}
 		id, y, err := p.puzzles.create(now)
 		if err != nil {
 			p.internalErr(w, "generate puzzle", err)

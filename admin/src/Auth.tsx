@@ -70,7 +70,10 @@ export function Login({ onDone, note }: { onDone: (s: Session) => void; note?: s
       const next = await api<Challenge>("GET", "/auth/challenge");
       setCh(next);
       return next;
-    } catch {
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) {
+        window.location.reload();
+      }
       return null;
     }
   }, []);
@@ -117,6 +120,9 @@ export function Login({ onDone, note }: { onDone: (s: Session) => void; note?: s
         setErr("Имя пользователя или пароль не подошли. Проверьте раскладку клавиатуры и Caps Lock.");
         setFails((n) => n + 1);
         setP("");
+      } else if (e instanceof ApiError && e.status === 404) {
+        window.location.reload();
+        return;
       } else if (e instanceof ApiError && e.status === 403 && e.message === "puzzle_required") {
         setErr("Подтвердите вход: совместите кусочек пазла с вырезом.");
       } else if (e instanceof ApiError && e.status === 403 && e.message === "puzzle_failed") {

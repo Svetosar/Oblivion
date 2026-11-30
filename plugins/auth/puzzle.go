@@ -20,9 +20,11 @@ const (
 	puzzleW      = 280
 	puzzleH      = 140
 	pieceSize    = 44
-	puzzleTTL    = 2 * time.Minute
-	maxPuzzles   = 1000
-	puzzleXTol   = 5
+	puzzleTTL      = 2 * time.Minute
+	maxPuzzles     = 256
+	puzzleCooldown = 2 * time.Second
+	maxPuzzleIPs   = 1024
+	puzzleXTol     = 5
 	minTrailPts  = 5
 	maxTrailPts  = 500
 	minTrailMS   = 250
@@ -50,8 +52,37 @@ type puzzleEntry struct {
 }
 
 type puzzleStore struct {
-	mu    sync.Mutex
-	items map[string]*puzzleEntry
+	mu     sync.Mutex
+	items  map[string]*puzzleEntry
+	lastIP map[string]time.Time
+}
+
+func (s *puzzleStore) allowIP(ip string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastIP == nil {
+		s.lastIP = map[string]time.Time{}
+	}
+	if prev, ok := s.lastIP[ip]; ok && now.Sub(prev) < puzzleCooldown {
+		return false
+	}
+	if len(s.lastIP) >= maxPuzzleIPs {
+		for k, t := range s.lastIP {
+			if now.Sub(t) >= puzzleCooldown {
+				delete(s.lastIP, k)
+			}
+		}
+		if len(s.lastIP) >= maxPuzzleIPs {
+			for k := range s.lastIP {
+				delete(s.lastIP, k)
+				if len(s.lastIP) < maxPuzzleIPs*9/10 {
+					break
+				}
+			}
+		}
+	}
+	s.lastIP[ip] = now
+	return true
 }
 
 func randInt(max int) int {
