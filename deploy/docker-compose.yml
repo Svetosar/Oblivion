@@ -8,7 +8,7 @@
 
 services:
   oblivion:
-    image: ${OBLIVION_IMAGE:-docker.io/svetosar/oblivion:v0.1.0-alpha.2}
+    image: ${OBLIVION_IMAGE:-docker.io/svetosar/oblivion:v0.1.1-alpha}
     container_name: oblivion
     restart: unless-stopped
     read_only: true

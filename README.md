@@ -17,8 +17,8 @@ itself: every action on the data is a one-shot container of the same image.
 From a release on a Linux amd64 server (or build locally with `make image build`):
 
 ```sh
-curl -fLO https://github.com/Svetosar/Oblivion/releases/download/v0.1.0-alpha.1/oblivionctl-linux-amd64
-curl -fLO https://github.com/Svetosar/Oblivion/releases/download/v0.1.0-alpha.1/SHA256SUMS
+curl -fLO https://github.com/Svetosar/Oblivion/releases/download/v0.1.1-alpha/oblivionctl-linux-amd64
+curl -fLO https://github.com/Svetosar/Oblivion/releases/download/v0.1.1-alpha/SHA256SUMS
 sha256sum -c SHA256SUMS
 chmod +x oblivionctl-linux-amd64
 ./oblivionctl-linux-amd64 install --admin YOUR_LOGIN --proxy 127.0.0.1
