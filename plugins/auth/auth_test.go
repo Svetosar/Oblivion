@@ -799,3 +799,40 @@ func TestOneNetworkCannotOccupyAllHashSlots(t *testing.T) {
 	e.p.inflight.leave(ik)
 	want(t, e.client("192.0.2.60").login("admin", adminPW), 200)
 }
+
+func TestAdminRevokeSessions(t *testing.T) {
+	e := newEnv(t)
+	e.setupAdmin()
+
+	adm := NewAdmin(e.p.db)
+	if err := adm.Create(context.Background(), "editor1", "another valid password!", "editor"); err != nil {
+		t.Fatal(err)
+	}
+
+	c1 := e.client("192.0.2.70")
+	want(t, c1.login("admin", adminPW), 200)
+	want(t, c1.do("GET", "/me", nil), 200)
+
+	c2 := e.client("192.0.2.71")
+	want(t, c2.login("editor1", "another valid password!"), 200)
+	want(t, c2.do("GET", "/me", nil), 200)
+
+	if _, err := adm.RevokeSessions(context.Background(), "nobody"); !errors.Is(err, ErrNoSuchUser) {
+		t.Fatalf("expected ErrNoSuchUser, got %v", err)
+	}
+
+	n, err := adm.RevokeSessions(context.Background(), "admin")
+	if err != nil || n != 2 {
+		t.Fatalf("RevokeSessions(admin) = (%d, %v), want (2, nil)", n, err)
+	}
+	want(t, c1.do("GET", "/me", nil), 401)
+	want(t, c2.do("GET", "/me", nil), 200)
+
+	want(t, c1.login("admin", adminPW), 200)
+	nAll, err := adm.RevokeAllSessions(context.Background())
+	if err != nil || nAll < 2 {
+		t.Fatalf("RevokeAllSessions() = (%d, %v), want >=2", nAll, err)
+	}
+	want(t, c1.do("GET", "/me", nil), 401)
+	want(t, c2.do("GET", "/me", nil), 401)
+}

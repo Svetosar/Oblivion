@@ -157,3 +157,25 @@ func (a *Admin) SetDisabled(ctx context.Context, username string, disabled bool)
 	}
 	return tx.Commit()
 }
+
+// RevokeSessions deletes all active sessions for username.
+func (a *Admin) RevokeSessions(ctx context.Context, username string) (int64, error) {
+	id, err := a.id(ctx, username)
+	if err != nil {
+		return 0, err
+	}
+	res, err := a.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id = ?`, id)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// RevokeAllSessions deletes every active session in the database.
+func (a *Admin) RevokeAllSessions(ctx context.Context) (int64, error) {
+	res, err := a.db.ExecContext(ctx, `DELETE FROM auth_sessions`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
