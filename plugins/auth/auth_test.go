@@ -836,3 +836,26 @@ func TestAdminRevokeSessions(t *testing.T) {
 	want(t, c1.do("GET", "/me", nil), 401)
 	want(t, c2.do("GET", "/me", nil), 401)
 }
+
+func TestSetupBecomesUnavailableAfterCLIUserCreate(t *testing.T) {
+	e := newEnv(t)
+	if e.p.setupToken == "" {
+		t.Fatal("expected initial setupToken on empty DB")
+	}
+
+	// Simulate creating the first admin in a separate CLI process.
+	if err := NewAdmin(e.p.db).Create(context.Background(), "admin", adminPW, "admin"); err != nil {
+		t.Fatal(err)
+	}
+
+	c := e.client("192.0.2.80")
+	if st := decodeBody(t, c.do("GET", "/setup", nil)); st["available"] != false {
+		t.Fatalf("expected setup available=false after CLI user create, got %v", st)
+	}
+	if e.p.setupToken != "" {
+		t.Fatal("expected in-memory setupToken to be cleared")
+	}
+	want(t, c.do("POST", "/setup", map[string]string{
+		"token": "anything", "username": "other", "password": adminPW,
+	}), 404)
+}

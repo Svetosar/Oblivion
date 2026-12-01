@@ -169,10 +169,21 @@ func (p *Plugin) issueSetupToken() error {
 }
 
 // handleSetupStatus tells the admin UI whether to show the first-run screen.
-func (p *Plugin) handleSetupStatus(w http.ResponseWriter, _ *http.Request) {
+func (p *Plugin) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	have := p.setupToken != ""
 	p.mu.Unlock()
+	if have {
+		// Another process (e.g. CLI `user create`) may have created the first user.
+		var exists bool
+		if err := p.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM auth_users)`).Scan(&exists); err == nil && exists {
+			p.mu.Lock()
+			p.setupToken = ""
+			p.mu.Unlock()
+			p.accounts.invalidate()
+			have = false
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"available": have})
 }
 
@@ -247,6 +258,10 @@ func (p *Plugin) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		p.mu.Lock()
+		p.setupToken = ""
+		p.mu.Unlock()
+		p.accounts.invalidate()
 		writeErr(w, http.StatusConflict, "setup already completed")
 		return
 	}
