@@ -9,63 +9,52 @@ License: AGPL-3.0-or-later. Status: beta, the plugin API (`sdk/`) is unstable.
 
 The public site and admin panel are in Russian.
 
-## Install with the helper (recommended)
+## Install with Docker / Podman Compose (recommended)
 
-The helper `oblivionctl` runs on the host and drives Podman (or Docker). It never touches the database
-itself: every action on the data is a one-shot container of the same image.
-
-From a release on a Linux amd64 server (or build locally with `make image build`):
+A hardened Compose file is provided in [deploy/docker-compose.yml](deploy/docker-compose.yml) (read-only root filesystem, non-root UID `65532`, no capabilities, 512 MB RAM limit, bound to `127.0.0.1:8080`, works with both `docker compose` and `podman compose`):
 
 ```sh
-curl -fLO https://github.com/Svetosar/Oblivion/releases/download/v0.1.1-alpha/oblivionctl-linux-amd64
-curl -fLO https://github.com/Svetosar/Oblivion/releases/download/v0.1.1-alpha/SHA256SUMS
-sha256sum -c SHA256SUMS
-chmod +x oblivionctl-linux-amd64
-./oblivionctl-linux-amd64 install --admin YOUR_LOGIN --proxy 127.0.0.1
+mkdir oblivion && cd oblivion
+curl -fLO https://raw.githubusercontent.com/Svetosar/Oblivion/main/deploy/docker-compose.yml
+docker compose up -d
 ```
 
-On a 512 MB VPS pass `--memory 384m` (automatically sets `GOMEMLIMIT=200MiB`). `oblivionctl` pulls the remote image if it is not present yet.
+Create the first administrator and print the secret admin URL (standard `/admin/` returns `404`):
 
-`install` asks for the first administrator's password (no echo, standard input only), creates the volume,
-starts a hardened container (read-only, non-root, no capabilities, 512 MB, port bound to 127.0.0.1,
-restart `unless-stopped`) and waits for `/healthz`.
+```sh
+docker compose exec oblivion /oblivion user create admin admin   # or add --generate
+docker compose exec oblivion /oblivion admin-path
+```
 
-- Put a reverse proxy with HTTPS in front of it. Cookies are marked `Secure` and do not work over plain HTTP.
-  For a local try-out use `--insecure-http`.
-- Podman: `install` automatically enables systemd `linger` and `podman-restart.service` so the container stays running after you close SSH and across reboots. If polkit denies `loginctl enable-linger`, `install` prints a `WARNING` with the one-time `sudo` command to run.
+*(Alternatively, `docker compose logs oblivion` prints a one-time `setup_token` valid for 1 hour while no user exists.)*
 
-Day-to-day commands:
+- **Reverse proxy & HTTPS:** put Caddy or Nginx in front of `127.0.0.1:8080`. Session cookies are marked `Secure` and do not work over plain HTTP (for local HTTP testing set `OBLIVION_SECURE_COOKIE=false`).
+- **Rootless Podman (important):** enable systemd linger and the restart service once so the container stays running after you close SSH and across reboots:
+  ```sh
+  sudo loginctl enable-linger $USER
+  systemctl --user enable --now podman-restart.service
+  ```
+
+### Break-glass operator CLI (`/oblivion`)
+
+All emergency and administrative commands run directly inside the container against the live `/data` volume (`SQLite` WAL mode). Optional shell alias for convenience: `alias obl='docker compose exec oblivion /oblivion'`.
 
 | Command | What it does |
 |---|---|
-| `oblivionctl help [cmd]` | overview or detailed help for a specific command |
-| `oblivionctl start` / `stop` / `restart` | start, gracefully stop, or restart the container |
-| `oblivionctl status`, `logs [--tail N] [-f]` | state, health, and container log |
-| `oblivionctl user list` / `create LOGIN admin\|editor\|author` | accounts |
-| `oblivionctl user reset-password LOGIN` | lost password; works while the server runs |
-| `oblivionctl user disable LOGIN` / `enable LOGIN` | the last active administrator cannot be disabled |
-| `oblivionctl plugin list` / `enable ID` / `disable ID` | list or toggle plugins (takes effect after restart; essential plugins cannot be disabled) |
-| `oblivionctl admin-path [--rotate]` | print or rotate the secret admin URL (`--rotate` takes effect after restart) |
-| `oblivionctl config show` / `set KEY=VALUE` | `SECURE_COOKIE`, `TRUSTED_PROXIES`, `LOG_LEVEL`; restarts and checks health |
-| `oblivionctl backup [FILE]` | consistent snapshot (SQLite `VACUUM INTO` plus media) as `.tar.gz` |
-| `oblivionctl restore FILE [--replace]` | restore into an empty volume; `--replace` saves the current data first |
-| `oblivionctl update [--image REF]` | backup, switch image, health check; the old container comes back on failure |
+| `docker compose exec oblivion /oblivion help` | command overview |
+| `docker compose exec oblivion /oblivion doctor [--show-admin-path]` | DB integrity (`PRAGMA quick_check`), active admin count, plugin state, admin URL |
+| `docker compose exec oblivion /oblivion user list` | list accounts |
+| `docker compose exec oblivion /oblivion user create LOGIN ROLE [--generate]` | create `admin\|editor\|author` (hidden TTY password, pipe, or `--generate`) |
+| `docker compose exec oblivion /oblivion user reset-password LOGIN [--generate]` | reset password and end all sessions (asks to type `LOGIN` in TTY) |
+| `docker compose exec oblivion /oblivion user revoke-sessions LOGIN \| --all` | immediately end active sessions without changing passwords |
+| `docker compose exec oblivion /oblivion user disable LOGIN \| enable LOGIN` | disable/enable account (last active admin cannot be disabled) |
+| `docker compose exec oblivion /oblivion plugin list \| enable ID \| disable ID` | list or toggle plugins (takes effect after `docker compose restart`) |
+| `docker compose exec oblivion /oblivion admin-path [--rotate]` | print or rotate the secret admin URL (`--rotate` takes effect after restart) |
+| `docker compose exec -T oblivion /oblivion backup - > backup.tar.gz` | consistent hot snapshot (SQLite `VACUUM INTO` + media) |
+| `docker compose exec -T oblivion /oblivion restore - < backup.tar.gz` | restore into an empty `/data` directory |
 
-State of the helper is in `$XDG_CONFIG_HOME/oblivion/ctl.json` (mode 0600).
+Destructive commands require interactive confirmation in a TTY (`yes`, `LOGIN`, or `ALL`), and refuse to run in non-interactive scripts unless `--yes` is passed.
 After a password reset the sign-in throttle of that account may delay the next attempt for up to two minutes.
-
-## Install with Docker Compose
-
-A hardened Compose file is provided in [deploy/docker-compose.yml](deploy/docker-compose.yml) (works with both `docker compose` and `podman compose`):
-
-```sh
-curl -fLO https://raw.githubusercontent.com/Svetosar/Oblivion/main/deploy/docker-compose.yml
-docker compose up -d
-docker compose logs oblivion       # prints a one-time setup token while no user exists
-docker compose run --rm oblivion admin-path
-```
-
-Open the printed secret admin URL behind your HTTPS reverse proxy (or set `OBLIVION_SECURE_COOKIE=false` in `.env` for local HTTP testing) and create the first administrator with the setup token.
 
 ## Install by hand
 
@@ -108,7 +97,7 @@ Set it to the address your proxy connects from. If you are not sure which one it
 
 ## 512 MB host profile
 
-The default `oblivionctl` limit is `--memory 512m` (intended for a 1 GB host). On a 512 MB VPS, cap the container below host RAM so the OS and container runtime have headroom:
+The default Compose limit is `512m` (intended for a 1 GB host). On a 512 MB VPS, cap the container below host RAM so the OS and container runtime have headroom:
 
 ```sh
 --memory=384m --cpus=1 -e GOMEMLIMIT=200MiB
@@ -121,10 +110,10 @@ Measured on `localhost/oblivion:dev` (`--read-only --cap-drop=ALL --security-opt
 
 ## Backup, restore, update
 
-- Backup: `oblivionctl backup /path/backup.tar.gz`. It is safe while the server runs. Keep copies off the host.
-- Restore: `oblivionctl restore /path/backup.tar.gz` into a new volume; `--replace` overwrites existing data after saving it.
+- Backup: `docker compose exec -T oblivion /oblivion backup - > backup-$(date +%F).tar.gz`. It is safe while the server runs. Keep copies off the host.
+- Restore: `docker compose exec -T oblivion /oblivion restore - < backup.tar.gz` into an empty `/data` directory.
   The archive is checked (checksum, one database, no traversal or links) and the database is integrity-checked before use.
-- Update: `oblivionctl update`. Always makes a backup first.
+- Update: back up first, then `docker compose pull && docker compose up -d`.
 
 ## Sign-in blocks in the log (fail2ban)
 
@@ -179,7 +168,7 @@ server {
 }
 ```
 
-If you see a warning in `oblivionctl logs` about untrusted forwarding headers, set `TRUSTED_PROXIES` to the `client` address shown in that warning (`oblivionctl config set TRUSTED_PROXIES=<address>`).
+If you see a warning in `docker compose logs oblivion` about untrusted forwarding headers, set `OBLIVION_TRUSTED_PROXIES` to the `client` address shown in that warning and run `docker compose up -d`.
 
 ## TLS notes
 
