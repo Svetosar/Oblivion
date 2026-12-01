@@ -151,7 +151,7 @@ export function Login({ onDone, note }: { onDone: (s: Session) => void; note?: s
       </div>
       <label>
         Имя пользователя
-        <input value={u} onChange={(e) => setU(e.target.value)} autoComplete="username" autoFocus required style={{ minHeight: 48 }} />
+        <input value={u} onChange={(e) => setU(e.target.value)} autoComplete="username" spellCheck={false} autoFocus required style={{ minHeight: 48 }} />
       </label>
       <label>
         Пароль

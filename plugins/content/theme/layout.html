@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#FAF9F5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#262624" media="(prefers-color-scheme: dark)">
 <title>{{.Head.Title}}</title>
 {{with .Head.Description}}<meta name="description" content="{{.}}">
 {{end}}{{with .Head.Canonical}}<link rel="canonical" href="{{.}}">
@@ -26,7 +28,7 @@
 <header class="mast">
 <div class="wrap mast-top">
 <div class="mast-brand">
-<a class="site" href="/"><i></i>{{.SiteTitle}}</a>
+<a class="site" href="/"><i aria-hidden="true"></i>{{.SiteTitle}}</a>
 {{with .Today}}<span class="mast-date"{{$.UIAttr}}>{{.}}</span>{{end}}
 </div>
 {{if .Nav}}<nav class="mast-nav"{{.UIAttr}} aria-label="{{.UI.PagesLabel}}">{{range .Nav}}<a href="/{{.Slug}}">{{.Title}}</a>{{end}}</nav>{{end}}
@@ -36,7 +38,7 @@
 <main id="main" class="wrap page">{{template "main" .}}</main>
 <footer class="foot"><div class="wrap">
 <div class="foot-top">
-<a class="site" href="/"><i></i>{{.SiteTitle}}</a>
+<a class="site" href="/"><i aria-hidden="true"></i>{{.SiteTitle}}</a>
 <div class="foot-links">
 {{range .Rubrics}}<a class="r-link r-{{.Color}}" href="/rubric/{{.Slug}}"><i class="r-dot" aria-hidden="true"></i>{{.Name}}</a>{{end}}
 {{range .Nav}}<a href="/{{.Slug}}">{{.Title}}</a>{{end}}

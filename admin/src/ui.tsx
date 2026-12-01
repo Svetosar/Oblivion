@@ -115,6 +115,7 @@ export function useConfirm() {
 export function ConfirmProvider({ children }: { children: ReactNode }) {
   const [req, setReq] = useState<{ opts: ConfirmOptions; resolve: (v: boolean) => void } | null>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
   const prevFocus = useRef<HTMLElement | null>(null);
   const titleId = useId();
   const bodyId = useId();
@@ -146,6 +147,13 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
       if (e.key === "Escape") {
         e.preventDefault();
         answer(false);
+      } else if (e.key === "Tab") {
+        e.preventDefault();
+        if (document.activeElement === cancelRef.current) {
+          confirmRef.current?.focus();
+        } else {
+          cancelRef.current?.focus();
+        }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -171,7 +179,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
               <button ref={cancelRef} type="button" onClick={() => answer(false)}>
                 {req.opts.cancelLabel}
               </button>
-              <button type="button" className={req.opts.danger ? "danger" : "primary"} onClick={() => answer(true)}>
+              <button ref={confirmRef} type="button" className={req.opts.danger ? "danger" : "primary"} onClick={() => answer(true)}>
                 {req.opts.confirmLabel}
               </button>
             </div>

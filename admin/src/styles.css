@@ -195,8 +195,8 @@ figcaption input { font-size: 0.8rem; min-height: 36px; }
 .toast-act { display: inline-flex; align-items: center; gap: 4px; font-weight: var(--weight-semibold); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(var(--shift-enter)); } to { opacity: 1; transform: none; } }
 
-.dialog-scrim { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: var(--space-4); background: rgb(0 0 0 / 0.5); }
-.dialog { width: 100%; max-width: 28rem; background: var(--color-bg-surface); border: 0.5px solid var(--color-border-default); border-radius: var(--radius-lg); box-shadow: var(--shadow-3); padding: var(--space-6); animation: toast-in var(--duration-base) var(--ease-out); }
+.dialog-scrim { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: var(--space-4); background: rgb(0 0 0 / 0.5); overscroll-behavior: contain; }
+.dialog { width: 100%; max-width: 28rem; background: var(--color-bg-surface); border: 0.5px solid var(--color-border-default); border-radius: var(--radius-lg); box-shadow: var(--shadow-3); padding: var(--space-6); animation: toast-in var(--duration-base) var(--ease-out); overscroll-behavior: contain; }
 .dialog h2 { margin: 0 0 var(--space-2); }
 .dialog p { margin: 0 0 var(--space-5); font-size: var(--text-sm); }
 .dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-3); }

@@ -341,13 +341,19 @@ export function ContentEditor({ me, idOrNew, query, onKind, mediaActive = true }
 
   // Server-side preview: exactly the sanitizer that publishing uses.
   useEffect(() => {
+    let cancelled = false;
     const t = setTimeout(() => {
       api<{ html: string }>("POST", "/content/preview", { body_md: body }).then(
-        (r) => setPreview(r.html),
+        (r) => {
+          if (!cancelled) setPreview(r.html);
+        },
         () => {},
       );
     }, 400);
-    return () => clearTimeout(t);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
   }, [body]);
 
   const canPublish = can(me, "content.publish");
