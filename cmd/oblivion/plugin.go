@@ -19,7 +19,7 @@ import (
 const pluginUsage = `usage:
   %[1]s plugin list
   %[1]s plugin enable <id>
-  %[1]s plugin disable <id>`
+  %[1]s plugin disable <id> [--yes]`
 
 // runPlugin lists or toggles compiled-in plugins in the data directory.
 func runPlugin(cfg config.Config, args []string) error {
@@ -28,10 +28,18 @@ func runPlugin(cfg config.Config, args []string) error {
 		return usage
 	}
 	cmd, rest := args[0], args[1:]
+	rest, yes := extractFlag(rest, "--yes")
 	want := map[string]int{"list": 0, "enable": 1, "disable": 1}
 	n, ok := want[cmd]
 	if !ok || len(rest) != n {
 		return usage
+	}
+	if cmd == "disable" {
+		if err := confirmDanger(os.Stdin, os.Stderr, isTerminalFile(os.Stdin),
+			fmt.Sprintf("disabling plugin %q takes effect after restart", rest[0]),
+			"yes", yes); err != nil {
+			return err
+		}
 	}
 	if _, err := os.Stat(cfg.DBPath()); err != nil {
 		return fmt.Errorf("no database in %s: nothing to manage yet", cfg.DataDir)
@@ -72,10 +80,13 @@ func runPlugin(cfg config.Config, args []string) error {
 			return err
 		}
 		verb := "disabled"
+		action := "plugin.disable"
 		if enable {
 			verb = "enabled"
+			action = "plugin.enable"
 		}
 		fmt.Printf("plugin %s %s (takes effect after restart)\n", rest[0], verb)
+		logBreakGlass(os.Stderr, action, rest[0])
 		return nil
 	}
 	return usage
