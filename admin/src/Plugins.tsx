@@ -17,6 +17,9 @@ export function PluginsPage() {
   const [items, setItems] = useState<PluginInfo[] | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const [openSettings, setOpenSettings] = useState<string | null>(null);
+  const [settingsVal, setSettingsVal] = useState<Record<string, unknown>>({});
+  const [savingSettings, setSavingSettings] = useState(false);
 
   useEffect(() => {
     api<PluginInfo[]>("GET", "/kernel/plugins").then(
@@ -47,6 +50,32 @@ export function PluginsPage() {
     }
   };
 
+  const toggleSettings = async (p: PluginInfo) => {
+    if (openSettings === p.id) {
+      setOpenSettings(null);
+      return;
+    }
+    try {
+      const data = await api<Record<string, unknown>>("GET", `/kernel/plugins/${p.id}/settings`);
+      setSettingsVal(data ?? {});
+      setOpenSettings(p.id);
+    } catch (e) {
+      toast({ kind: "error", text: errMsg(e) });
+    }
+  };
+
+  const saveSettings = async (id: string) => {
+    setSavingSettings(true);
+    try {
+      await api<Record<string, unknown>>("PUT", `/kernel/plugins/${id}/settings`, settingsVal);
+      toast({ kind: "success", text: "Настройки плагина сохранены" });
+    } catch (e) {
+      toast({ kind: "error", text: errMsg(e) });
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
   if (err && !items) return <p className="error">{err}</p>;
   if (!items) return <p className="muted">Загрузка…</p>;
 
@@ -72,6 +101,7 @@ export function PluginsPage() {
                       {p.id} · v{p.version}
                     </span>
                     <span className={"tag " + (p.active ? "active" : "disabled")}>{p.active ? "Активен" : "Отключён"}</span>
+                    {p.wasm && <span className="tag">WASM</span>}
                     {pendingRestart && <span className="tag">Ожидает перезапуска</span>}
                     {p.essential && <span className="tag">Обязательный</span>}
                   </div>
@@ -90,19 +120,93 @@ export function PluginsPage() {
                     </div>
                   )}
                 </div>
-                <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
-                  <button
-                    type="button"
-                    className={p.enabled ? "" : "primary"}
-                    disabled={p.essential || busy === p.id}
-                    aria-pressed={p.enabled}
-                    onClick={() => void toggle(p)}
-                  >
-                    {busy === p.id ? "Сохраняем…" : p.enabled ? "Отключить" : "Включить"}
-                  </button>
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6 }}>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    {p.settings_schema?.properties && (
+                      <button type="button" className="ghost sm" onClick={() => void toggleSettings(p)}>
+                        {openSettings === p.id ? "Скрыть настройки" : "Настройки"}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={p.enabled ? "" : "primary"}
+                      disabled={p.essential || busy === p.id}
+                      aria-pressed={p.enabled}
+                      onClick={() => void toggle(p)}
+                    >
+                      {busy === p.id ? "Сохраняем…" : p.enabled ? "Отключить" : "Включить"}
+                    </button>
+                  </div>
                   {p.essential && <span className="help">Нельзя отключить</span>}
                 </div>
               </div>
+              {openSettings === p.id && p.settings_schema?.properties && (
+                <form
+                  style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--color-border-subtle)", display: "flex", flexDirection: "column", gap: 10 }}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void saveSettings(p.id);
+                  }}
+                >
+                  {Object.entries(p.settings_schema.properties).map(([key, prop]) => {
+                    const label = prop.title || key;
+                    const val = settingsVal[key] ?? prop.default ?? "";
+                    if (prop.type === "boolean") {
+                      return (
+                        <label className="inline" key={key}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(settingsVal[key] ?? prop.default ?? false)}
+                            onChange={(e) => setSettingsVal((cur) => ({ ...cur, [key]: e.target.checked }))}
+                          />
+                          <span>{label}</span>
+                          {prop.description && <span className="help">{prop.description}</span>}
+                        </label>
+                      );
+                    }
+                    if (prop.enum && prop.enum.length > 0) {
+                      return (
+                        <label key={key}>
+                          {label}
+                          <select
+                            value={String(val)}
+                            onChange={(e) => setSettingsVal((cur) => ({ ...cur, [key]: e.target.value }))}
+                          >
+                            {prop.enum.map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
+                          {prop.description && <span className="help">{prop.description}</span>}
+                        </label>
+                      );
+                    }
+                    const isNum = prop.type === "number" || prop.type === "integer";
+                    return (
+                      <label key={key}>
+                        {label}
+                        <input
+                          type={isNum ? "number" : "text"}
+                          value={String(val)}
+                          onChange={(e) =>
+                            setSettingsVal((cur) => ({
+                              ...cur,
+                              [key]: isNum ? Number(e.target.value) : e.target.value,
+                            }))
+                          }
+                        />
+                        {prop.description && <span className="help">{prop.description}</span>}
+                      </label>
+                    );
+                  })}
+                  <div>
+                    <button type="submit" className="primary sm" disabled={savingSettings}>
+                      {savingSettings ? "Сохраняем…" : "Сохранить настройки"}
+                    </button>
+                  </div>
+                </form>
+              )}
             </section>
           );
         })}

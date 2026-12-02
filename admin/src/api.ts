@@ -108,6 +108,18 @@ export interface User {
   disabled: boolean;
   created_at: number;
 }
+export interface PluginSchemaProp {
+  type?: string;
+  title?: string;
+  description?: string;
+  enum?: string[];
+  default?: unknown;
+}
+
+export interface PluginSettingsSchema {
+  properties?: Record<string, PluginSchemaProp>;
+}
+
 export interface PluginInfo {
   id: string;
   name: string;
@@ -119,6 +131,8 @@ export interface PluginInfo {
   enabled: boolean;
   active: boolean;
   essential: boolean;
+  wasm?: boolean;
+  settings_schema?: PluginSettingsSchema;
 }
 
 // Alt text proposed for an uploaded image: the file name without its extension.
