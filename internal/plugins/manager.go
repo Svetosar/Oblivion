@@ -27,6 +27,7 @@ import (
 	"oblivion/internal/brand"
 	"oblivion/internal/db"
 	"oblivion/internal/httpx"
+	"oblivion/internal/wasmplug"
 	"oblivion/sdk"
 )
 
@@ -35,18 +36,20 @@ var (
 	ErrPluginEssential = errors.New("essential plugin cannot be disabled")
 )
 
-// PluginInfo describes a compiled-in plugin and its persisted/runtime state.
+// PluginInfo describes a compiled-in or WASM plugin and its persisted/runtime state.
 type PluginInfo struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Version      string   `json:"version"`
-	Description  string   `json:"description"`
-	Capabilities []string `json:"capabilities"`
-	Provides     []string `json:"provides,omitempty"`
-	Requires     []string `json:"requires,omitempty"`
-	Enabled      bool     `json:"enabled"`
-	Active       bool     `json:"active"`
-	Essential    bool     `json:"essential"`
+	ID             string          `json:"id"`
+	Name           string          `json:"name"`
+	Version        string          `json:"version"`
+	Description    string          `json:"description"`
+	Capabilities   []string        `json:"capabilities"`
+	Provides       []string        `json:"provides,omitempty"`
+	Requires       []string        `json:"requires,omitempty"`
+	Enabled        bool            `json:"enabled"`
+	Active         bool            `json:"active"`
+	Essential      bool            `json:"essential"`
+	WASM           bool            `json:"wasm,omitempty"`
+	SettingsSchema json.RawMessage `json:"settings_schema,omitempty"`
 }
 
 var (
@@ -74,6 +77,11 @@ type Manager struct {
 	bodyLimits map[string]int64
 	identity   sdk.Identity
 	active     []string // ids, init order
+
+	extMu         sync.RWMutex
+	extHandlers   map[string]http.Handler
+	wasmPlugins   map[string]*wasmplug.Sandbox
+	wasmManifests map[string]wasmplug.Manifest
 }
 
 // New creates a manager. essential lists plugin ids without which the kernel
@@ -83,11 +91,15 @@ func New(log *slog.Logger, d *sql.DB, essential ...string) *Manager {
 		log: log, db: d, bus: newHookBus(log),
 		apiMux: http.NewServeMux(), publicMux: http.NewServeMux(),
 		essential: map[string]bool{}, services: map[string]any{}, bodyLimits: map[string]int64{},
-		runtime: sdk.Runtime{BrandName: brand.Name, ClientIP: httpx.ClientIPFunc(nil)},
+		extHandlers:   map[string]http.Handler{},
+		wasmPlugins:   map[string]*wasmplug.Sandbox{},
+		wasmManifests: map[string]wasmplug.Manifest{},
+		runtime:       sdk.Runtime{BrandName: brand.Name, ClientIP: httpx.ClientIPFunc(nil)},
 	}
 	for _, e := range essential {
 		m.essential[e] = true
 	}
+	m.apiMux.HandleFunc("/api/v1/ext/", m.handleExtAPI)
 	return m
 }
 
@@ -405,6 +417,16 @@ func (m *Manager) Close(ctx context.Context) {
 			}
 		}
 	}
+	m.extMu.Lock()
+	for id, sb := range m.wasmPlugins {
+		if err := sb.Close(ctx); err != nil {
+			m.log.Warn("wasm plugin close failed", "plugin", id, "err", err)
+		}
+	}
+	m.wasmPlugins = map[string]*wasmplug.Sandbox{}
+	m.wasmManifests = map[string]wasmplug.Manifest{}
+	m.extHandlers = map[string]http.Handler{}
+	m.extMu.Unlock()
 }
 
 // IdentityMiddleware resolves the request principal through the identity
@@ -501,6 +523,27 @@ func (m *Manager) List(ctx context.Context) ([]PluginInfo, error) {
 			Essential:    ess,
 		})
 	}
+	m.extMu.RLock()
+	for _, mf := range m.wasmManifests {
+		reqs := make([]string, len(mf.Requires))
+		for i, r := range mf.Requires {
+			reqs[i] = r.ID
+		}
+		out = append(out, PluginInfo{
+			ID:             mf.ID,
+			Name:           mf.Name,
+			Version:        mf.Version,
+			Description:    mf.Description,
+			Capabilities:   append([]string(nil), mf.Capabilities...),
+			Provides:       append([]string(nil), mf.Provides...),
+			Requires:       reqs,
+			Enabled:        true,
+			Active:         true,
+			WASM:           true,
+			SettingsSchema: mf.SettingsSchema,
+		})
+	}
+	m.extMu.RUnlock()
 	slices.SortFunc(out, func(a, b PluginInfo) int { return strings.Compare(a.ID, b.ID) })
 	return out, nil
 }

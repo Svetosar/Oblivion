@@ -45,6 +45,37 @@ func (b *hookBus) onFilter(plugin, hook string, fn sdk.FilterFunc) {
 	b.filters[hook] = append(b.filters[hook], filterEntry{plugin, fn})
 }
 
+func (b *hookBus) removePlugin(plugin string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for hook, list := range b.actions {
+		kept := list[:0]
+		for _, e := range list {
+			if e.plugin != plugin {
+				kept = append(kept, e)
+			}
+		}
+		if len(kept) == 0 {
+			delete(b.actions, hook)
+		} else {
+			b.actions[hook] = kept
+		}
+	}
+	for hook, list := range b.filters {
+		kept := list[:0]
+		for _, e := range list {
+			if e.plugin != plugin {
+				kept = append(kept, e)
+			}
+		}
+		if len(kept) == 0 {
+			delete(b.filters, hook)
+		} else {
+			b.filters[hook] = kept
+		}
+	}
+}
+
 func (b *hookBus) doAction(ctx context.Context, hook string, payload any) {
 	b.mu.RLock()
 	list := append([]actionEntry(nil), b.actions[hook]...)
