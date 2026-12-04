@@ -6,6 +6,7 @@ const CAP_RU: Record<string, string> = {
   db: "БД",
   kv: "KV",
   http_api: "API",
+  "http.api": "API",
   http_public: "Сайт",
   hooks: "Хуки",
   files: "Файлы",
@@ -127,17 +128,20 @@ export function PluginsPage() {
                         {openSettings === p.id ? "Скрыть настройки" : "Настройки"}
                       </button>
                     )}
-                    <button
-                      type="button"
-                      className={p.enabled ? "" : "primary"}
-                      disabled={p.essential || busy === p.id}
-                      aria-pressed={p.enabled}
-                      onClick={() => void toggle(p)}
-                    >
-                      {busy === p.id ? "Сохраняем…" : p.enabled ? "Отключить" : "Включить"}
-                    </button>
+                    {!p.wasm && (
+                      <button
+                        type="button"
+                        className={p.enabled ? "" : "primary"}
+                        disabled={p.essential || busy === p.id}
+                        aria-pressed={p.enabled}
+                        onClick={() => void toggle(p)}
+                      >
+                        {busy === p.id ? "Сохраняем…" : p.enabled ? "Отключить" : "Включить"}
+                      </button>
+                    )}
                   </div>
                   {p.essential && <span className="help">Нельзя отключить</span>}
+                  {p.wasm && <span className="help">Загружен в песочнице</span>}
                 </div>
               </div>
               {openSettings === p.id && p.settings_schema?.properties && (
@@ -190,10 +194,18 @@ export function PluginsPage() {
                           type={isNum ? "number" : "text"}
                           value={String(val)}
                           onChange={(e) =>
-                            setSettingsVal((cur) => ({
-                              ...cur,
-                              [key]: isNum ? Number(e.target.value) : e.target.value,
-                            }))
+                            setSettingsVal((cur) => {
+                              const raw = e.target.value;
+                              if (isNum) {
+                                if (raw === "") {
+                                  const next = { ...cur };
+                                  delete next[key];
+                                  return next;
+                                }
+                                return { ...cur, [key]: Number(raw) };
+                              }
+                              return { ...cur, [key]: raw };
+                            })
                           }
                         />
                         {prop.description && <span className="help">{prop.description}</span>}
