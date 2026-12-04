@@ -120,12 +120,27 @@ func TestLoadAndUnloadWASMLiveAndSettingsAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify /api/v1/ext/echo_ext/hello answers 200 while loaded.
+	// Unauthenticated request to /api/v1/ext/... must fail closed with 401.
+	anonReq := httptest.NewRequest(http.MethodPost, "/api/v1/ext/echo_ext/hello", strings.NewReader(`{"ok":true}`))
+	anonRec := httptest.NewRecorder()
+	mgr.APIHandler().ServeHTTP(anonRec, anonReq)
+	if anonRec.Code != 401 {
+		t.Fatalf("expected 401 for unauthenticated ext call, got %d", anonRec.Code)
+	}
+
+	// Authenticated request succeeds, passes user_id & roles, and never leaks username.
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/ext/echo_ext/hello", strings.NewReader(`{"ok":true}`))
+	req = req.WithContext(sdk.WithPrincipal(req.Context(), &sdk.Principal{
+		UserID: 7, Username: "secret_editor_login", Roles: []string{"editor"},
+	}))
 	rec := httptest.NewRecorder()
 	mgr.APIHandler().ServeHTTP(rec, req)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"path":"/hello"`) {
-		t.Fatalf("unexpected ext response: %d %s", rec.Code, rec.Body.String())
+	bodyStr := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(bodyStr, `"path":"/hello"`) || !strings.Contains(bodyStr, `"user_id":7`) {
+		t.Fatalf("unexpected ext response: %d %s", rec.Code, bodyStr)
+	}
+	if strings.Contains(bodyStr, "secret_editor_login") || strings.Contains(bodyStr, `"username"`) {
+		t.Fatalf("secret username leaked to WASM plugin: %s", bodyStr)
 	}
 
 	// Verify filter hook is registered and returns transformed/echoed value.
@@ -148,6 +163,12 @@ func TestLoadAndUnloadWASMLiveAndSettingsAPI(t *testing.T) {
 		return w
 	}
 
+	if w := adminReq(http.MethodPut, "/api/v1/kernel/plugins/echo_ext/settings", `{"evil":1}`); w.Code != 400 {
+		t.Fatalf("expected 400 for unknown setting key, got %d: %s", w.Code, w.Body.String())
+	}
+	if w := adminReq(http.MethodPut, "/api/v1/kernel/plugins/echo_ext/settings", `{"banner":123}`); w.Code != 400 {
+		t.Fatalf("expected 400 for wrong setting type, got %d: %s", w.Code, w.Body.String())
+	}
 	if w := adminReq(http.MethodPut, "/api/v1/kernel/plugins/echo_ext/settings", `{"banner":"Hello"}`); w.Code != 200 {
 		t.Fatalf("PUT settings = %d: %s", w.Code, w.Body.String())
 	}
@@ -170,8 +191,12 @@ func TestLoadAndUnloadWASMLiveAndSettingsAPI(t *testing.T) {
 	if err := mgr.UnloadWASM(ctx, "echo_ext"); err != nil {
 		t.Fatal(err)
 	}
+	rec2Req := httptest.NewRequest(http.MethodGet, "/api/v1/ext/echo_ext/hello", nil)
+	rec2Req = rec2Req.WithContext(sdk.WithPrincipal(rec2Req.Context(), &sdk.Principal{
+		UserID: 7, Username: "secret_editor_login", Roles: []string{"editor"},
+	}))
 	rec2 := httptest.NewRecorder()
-	mgr.APIHandler().ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/v1/ext/echo_ext/hello", nil))
+	mgr.APIHandler().ServeHTTP(rec2, rec2Req)
 	if rec2.Code != 404 {
 		t.Fatalf("expected 404 after UnloadWASM, got %d", rec2.Code)
 	}

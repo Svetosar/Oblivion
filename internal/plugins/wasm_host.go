@@ -5,6 +5,7 @@ package plugins
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -62,6 +63,10 @@ func (b *wasmBridge) EmitAction(ctx context.Context, hook string, payload []byte
 }
 
 func (m *Manager) handleExtAPI(w http.ResponseWriter, r *http.Request) {
+	if sdk.PrincipalFrom(r.Context()) == nil {
+		sdk.WriteError(w, http.StatusUnauthorized, "not authenticated")
+		return
+	}
 	rest, ok := strings.CutPrefix(r.URL.Path, "/api/v1/ext/")
 	if !ok {
 		http.NotFound(w, r)
@@ -102,9 +107,6 @@ func (m *Manager) LoadWASM(ctx context.Context, mf wasmplug.Manifest, wasmBytes 
 		return err
 	}
 
-	// Unload previous instance (if reloading) before registering new hooks/routes.
-	_ = m.UnloadWASM(ctx, mf.ID)
-
 	capsJSON, _ := json.Marshal(mf.Capabilities)
 	if _, err := m.db.ExecContext(ctx,
 		`INSERT INTO plugins(id, enabled, granted_caps) VALUES (?,1,?)
@@ -114,10 +116,18 @@ func (m *Manager) LoadWASM(ctx context.Context, mf wasmplug.Manifest, wasmBytes 
 		return fmt.Errorf("register wasm plugin in db: %w", err)
 	}
 
+	// Unload previous instance (if reloading) after DB registration succeeds.
+	_ = m.UnloadWASM(ctx, mf.ID)
+
 	var handler http.Handler
 	if mf.HasCapability("http.api") {
 		prefix := "/api/v1/ext/" + mf.ID
 		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			pr := sdk.PrincipalFrom(r.Context())
+			if pr == nil {
+				sdk.WriteError(w, http.StatusUnauthorized, "not authenticated")
+				return
+			}
 			subPath := strings.TrimPrefix(r.URL.Path, prefix)
 			if subPath == "" {
 				subPath = "/"
@@ -127,30 +137,38 @@ func (m *Manager) LoadWASM(ctx context.Context, mf wasmplug.Manifest, wasmBytes 
 				sdk.WriteError(w, http.StatusBadRequest, "read body")
 				return
 			}
+			// Never expose secret login usernames to third-party WASM plugins.
 			reqPayload, _ := json.Marshal(map[string]any{
 				"method": r.Method,
 				"path":   subPath,
 				"query":  r.URL.RawQuery,
 				"body":   string(body),
+				"principal": map[string]any{
+					"user_id": pr.UserID,
+					"roles":   pr.Roles,
+				},
 			})
 			out, err := sb.Call(r.Context(), wasmplug.KindHTTPAPI, reqPayload)
 			if err != nil {
+				if errors.Is(err, wasmplug.ErrBusy) {
+					w.Header().Set("Retry-After", "1")
+					sdk.WriteError(w, http.StatusServiceUnavailable, "plugin busy")
+					return
+				}
 				m.log.Warn("wasm http.api failed", "plugin", mf.ID, "err", err)
 				sdk.WriteError(w, http.StatusBadGateway, "plugin execution failed")
 				return
 			}
 			var resp struct {
-				Status  int               `json:"status"`
-				Headers map[string]string `json:"headers"`
-				Body    any               `json:"body"`
+				Status int `json:"status"`
+				Body   any `json:"body"`
 			}
 			if err := json.Unmarshal(out, &resp); err == nil && resp.Status >= 100 && resp.Status <= 599 {
-				for k, v := range resp.Headers {
-					if strings.EqualFold(k, "Content-Type") {
-						w.Header().Set(k, v)
-					}
-				}
 				sdk.WriteJSON(w, resp.Status, resp.Body)
+				return
+			}
+			if !json.Valid(out) {
+				sdk.WriteError(w, http.StatusBadGateway, "invalid plugin response")
 				return
 			}
 			w.Header().Set("Cache-Control", "no-store")

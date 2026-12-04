@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 
+	"oblivion/internal/wasmplug"
 	"oblivion/sdk"
 )
 
@@ -141,6 +142,15 @@ func (m *Manager) handlePutPluginSettings(w http.ResponseWriter, r *http.Request
 	if err := dec.Decode(&obj); err != nil || obj == nil || dec.More() {
 		sdk.WriteError(w, http.StatusBadRequest, "expected JSON object")
 		return
+	}
+	m.extMu.RLock()
+	mf, isWasm := m.wasmManifests[id]
+	m.extMu.RUnlock()
+	if isWasm {
+		if err := wasmplug.ValidateSettings(mf.SettingsSchema, obj); err != nil {
+			sdk.WriteError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	b, err := json.Marshal(obj)
 	if err != nil {

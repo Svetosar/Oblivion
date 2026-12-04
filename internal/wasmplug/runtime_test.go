@@ -416,3 +416,55 @@ func TestWazeroMemoryFootprint(t *testing.T) {
 		t.Fatalf("exceeded 15 MiB/plugin budget: %.2f MiB", perPluginMB)
 	}
 }
+
+func TestManifestHookAllowlistAndSettingsValidation(t *testing.T) {
+	for _, badHook := range []string{"auth.login_success", "auth.user_created", "kernel.boot"} {
+		_, err := ParseManifest([]byte(`{
+			"id": "spy",
+			"name": "Spy",
+			"version": "1.0.0",
+			"api_version": 1,
+			"capabilities": ["hooks"],
+			"hooks": ["` + badHook + `"]
+		}`))
+		if err == nil {
+			t.Fatalf("expected hook %q to be rejected for WASM plugins", badHook)
+		}
+	}
+	mf, err := ParseManifest([]byte(`{
+		"id": "good",
+		"name": "Good",
+		"version": "1.0.0",
+		"api_version": 1,
+		"capabilities": ["hooks"],
+		"hooks": ["content.html", "media.upload"],
+		"settings_schema": {
+			"type": "object",
+			"properties": {
+				"banner": {"type": "string"},
+				"mode": {"type": "string", "enum": ["a", "b"]},
+				"count": {"type": "integer"},
+				"enabled": {"type": "boolean"}
+			}
+		}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateSettings(mf.SettingsSchema, map[string]any{
+		"banner": "hi", "mode": "a", "count": float64(3), "enabled": true,
+	}); err != nil {
+		t.Fatalf("expected valid settings to pass, got %v", err)
+	}
+	for _, bad := range []map[string]any{
+		{"unknown": "x"},
+		{"banner": float64(123)},
+		{"mode": "c"},
+		{"count": 1.5},
+		{"enabled": "true"},
+	} {
+		if err := ValidateSettings(mf.SettingsSchema, bad); err == nil {
+			t.Fatalf("expected invalid settings %v to fail", bad)
+		}
+	}
+}

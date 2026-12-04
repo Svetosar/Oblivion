@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"strconv"
@@ -93,7 +94,70 @@ func ParseManifest(b []byte) (Manifest, error) {
 			return Manifest{}, errors.New("manifest: settings_schema must be a JSON object")
 		}
 	}
+	for _, h := range m.Hooks {
+		if !strings.HasPrefix(h, "content.") && !strings.HasPrefix(h, "media.") {
+			return Manifest{}, fmt.Errorf("manifest: hook %q is not allowed for WASM plugins (only content.* and media.*)", h)
+		}
+	}
 	return m, nil
+}
+
+// ValidateSettings checks values against the plugin's JSON Schema properties.
+func ValidateSettings(schemaRaw json.RawMessage, values map[string]any) error {
+	if len(bytes.TrimSpace(schemaRaw)) == 0 {
+		if len(values) > 0 {
+			return errors.New("plugin declares no settings_schema")
+		}
+		return nil
+	}
+	var schema struct {
+		Properties map[string]struct {
+			Type string   `json:"type"`
+			Enum []string `json:"enum"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(schemaRaw, &schema); err != nil {
+		return errors.New("invalid settings_schema")
+	}
+	for k, v := range values {
+		prop, ok := schema.Properties[k]
+		if !ok {
+			return fmt.Errorf("unknown setting %q", k)
+		}
+		switch prop.Type {
+		case "string":
+			s, ok := v.(string)
+			if !ok {
+				return fmt.Errorf("setting %q must be a string", k)
+			}
+			if len(prop.Enum) > 0 {
+				allowed := false
+				for _, opt := range prop.Enum {
+					if opt == s {
+						allowed = true
+						break
+					}
+				}
+				if !allowed {
+					return fmt.Errorf("setting %q has invalid enum value", k)
+				}
+			}
+		case "boolean":
+			if _, ok := v.(bool); !ok {
+				return fmt.Errorf("setting %q must be a boolean", k)
+			}
+		case "number":
+			if _, ok := v.(float64); !ok {
+				return fmt.Errorf("setting %q must be a number", k)
+			}
+		case "integer":
+			f, ok := v.(float64)
+			if !ok || math.Trunc(f) != f {
+				return fmt.Errorf("setting %q must be an integer", k)
+			}
+		}
+	}
+	return nil
 }
 
 // EffectiveMemoryMB returns the linear memory limit in MiB for each instance.
