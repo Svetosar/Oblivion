@@ -302,7 +302,7 @@ func (p *Plugin) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	now := p.now()
 	ik, uk := ipKey(p.clientIP(r)), userKey(in.Username)
-	needPuzzle := p.puzzleRequired(ik, now) || in.Website != "" || (in.FormMS > 0 && in.FormMS < 300)
+	needPuzzle := p.puzzleRequired(ik, now) || in.Website != "" || in.FormMS < 300
 	att := p.begin(w, r, ik, uk)
 	if att == nil {
 		return

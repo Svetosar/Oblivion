@@ -22,6 +22,7 @@ services:
       - oblivion-data:/data
     mem_limit: 512m
     cpus: "1.0"
+    pids_limit: 128
     environment:
       OBLIVION_TRUSTED_PROXIES: ${OBLIVION_TRUSTED_PROXIES:-127.0.0.1}
       OBLIVION_SECURE_COOKIE: ${OBLIVION_SECURE_COOKIE:-true}

@@ -380,12 +380,12 @@ func TestKernelPluginEndpointsAndDisabledContent(t *testing.T) {
 		return resp.StatusCode, b
 	}
 
-	// Unauthenticated kernel endpoints fail closed.
-	if st, _ := do("GET", "/api/v1/kernel/active", nil); st != 401 {
-		t.Fatalf("unauth active = %d, want 401", st)
+	// Unauthenticated kernel endpoints without gate-cookie return 404 (stealth).
+	if st, _ := do("GET", "/api/v1/kernel/active", nil); st != 404 {
+		t.Fatalf("unauth active without gate = %d, want 404", st)
 	}
-	if st, _ := do("GET", "/api/v1/kernel/plugins", nil); st != 401 {
-		t.Fatalf("unauth plugins = %d, want 401", st)
+	if st, _ := do("GET", "/api/v1/kernel/plugins", nil); st != 404 {
+		t.Fatalf("unauth plugins without gate = %d, want 404", st)
 	}
 
 	// Visit secret admin path to obtain gate cookie before setup.
@@ -393,6 +393,14 @@ func TestKernelPluginEndpointsAndDisabledContent(t *testing.T) {
 		t.Fatal(err)
 	} else {
 		resp.Body.Close()
+	}
+
+	// With gate-cookie, unauthenticated kernel endpoints return 401.
+	if st, _ := do("GET", "/api/v1/kernel/active", nil); st != 401 {
+		t.Fatalf("unauth active with gate = %d, want 401", st)
+	}
+	if st, _ := do("GET", "/api/v1/kernel/plugins", nil); st != 401 {
+		t.Fatalf("unauth plugins with gate = %d, want 401", st)
 	}
 
 	// Setup admin, then create an author and test RBAC.

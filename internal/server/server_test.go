@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"oblivion/internal/admin"
 	"oblivion/internal/config"
 	"oblivion/internal/db"
 	"oblivion/internal/plugins"
@@ -183,5 +184,46 @@ func TestResponseControllerWorksThroughTheWholeChain(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != 200 || string(body) != "ok 11" {
 		t.Fatalf("status %d body %q", resp.StatusCode, body)
+	}
+}
+
+func TestAdminGateStealth(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	d, err := db.Open(context.Background(), filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	mgr := plugins.New(log, d)
+	if err := mgr.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	prefix := "abcd1234abcd1234abcd1234abcd1234"
+	srv := New(config.Config{MaxBodyBytes: 1 << 20}, log, d, mgr, prefix)
+	ts := httptest.NewServer(srv.Handler)
+	defer ts.Close()
+
+	// Without gate-cookie, kernel/auth/ext routes return 404 (no fingerprinting).
+	for _, path := range []string{"/api/v1/kernel/active", "/api/v1/kernel/plugins", "/api/v1/auth/me", "/api/v1/ext/foo/bar"} {
+		resp, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 404 {
+			t.Fatalf("GET %s without gate-cookie = %d, want 404", path, resp.StatusCode)
+		}
+	}
+
+	// With gate-cookie, /api/v1/kernel/active answers 401 (not 404).
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/kernel/active", nil)
+	req.AddCookie(&http.Cookie{Name: admin.GateCookieName(false), Value: admin.GateCookieValue(prefix)})
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Fatalf("GET /api/v1/kernel/active with gate-cookie = %d, want 401", resp.StatusCode)
 	}
 }

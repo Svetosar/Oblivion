@@ -136,6 +136,14 @@ func TestHoneypotAndFastSubmitTriggerPuzzle(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "puzzle_required") {
 		t.Fatalf("expected puzzle_required, got %s", w.Body.String())
 	}
+
+	body3 := c.loginBody("admin", adminPW)
+	delete(body3, "form_ms")
+	w3 := c.do("POST", "/login", body3)
+	want(t, w3, 403)
+	if !strings.Contains(w3.Body.String(), "puzzle_required") {
+		t.Fatalf("expected puzzle_required when form_ms omitted, got %s", w3.Body.String())
+	}
 }
 
 func TestPasswordSprayingRaisesDifficultyAndTriggersPuzzle(t *testing.T) {
