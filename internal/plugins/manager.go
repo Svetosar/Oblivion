@@ -28,6 +28,7 @@ import (
 	"oblivion/internal/db"
 	"oblivion/internal/httpx"
 	"oblivion/internal/wasmplug"
+	"oblivion/internal/wpkg"
 	"oblivion/sdk"
 )
 
@@ -49,6 +50,9 @@ type PluginInfo struct {
 	Active         bool            `json:"active"`
 	Essential      bool            `json:"essential"`
 	WASM           bool            `json:"wasm,omitempty"`
+	Source         string          `json:"source,omitempty"`
+	PubKey         string          `json:"pubkey,omitempty"`
+	LoadError      string          `json:"load_error,omitempty"`
 	SettingsSchema json.RawMessage `json:"settings_schema,omitempty"`
 }
 
@@ -82,6 +86,14 @@ type Manager struct {
 	extHandlers   map[string]http.Handler
 	wasmPlugins   map[string]*wasmplug.Sandbox
 	wasmManifests map[string]wasmplug.Manifest
+	wasmErrors    map[string]string
+
+	installFromAdmin bool
+	maxPluginMB      int
+	httpClient       *http.Client
+
+	planMu sync.Mutex
+	plans  map[string]*stagedPlan
 }
 
 // New creates a manager. essential lists plugin ids without which the kernel
@@ -94,6 +106,9 @@ func New(log *slog.Logger, d *sql.DB, essential ...string) *Manager {
 		extHandlers:   map[string]http.Handler{},
 		wasmPlugins:   map[string]*wasmplug.Sandbox{},
 		wasmManifests: map[string]wasmplug.Manifest{},
+		wasmErrors:    map[string]string{},
+		maxPluginMB:   wpkg.DefaultMaxMB,
+		plans:         map[string]*stagedPlan{},
 		runtime:       sdk.Runtime{BrandName: brand.Name, ClientIP: httpx.ClientIPFunc(nil)},
 	}
 	for _, e := range essential {
@@ -106,9 +121,22 @@ func New(log *slog.Logger, d *sql.DB, essential ...string) *Manager {
 // SetDataDir sets the directory under which plugins with CapFiles get a private folder.
 func (m *Manager) SetDataDir(dir string) { m.dataDir = dir }
 
+// SetPluginManagerConfig configures Admin UI plugin installation and max .wpkg payload size.
+func (m *Manager) SetPluginManagerConfig(installFromAdmin bool, maxPluginMB int) {
+	m.installFromAdmin = installFromAdmin
+	if maxPluginMB > 0 {
+		m.maxPluginMB = maxPluginMB
+	}
+}
+
 // BodyLimit returns the request body limit for path: a plugin's declared
 // MaxBodyBytes for its own /api/v1/<id>/ routes, def otherwise.
 func (m *Manager) BodyLimit(path string, def int64) int64 {
+	if m.installFromAdmin && path == "/api/v1/kernel/plugins/plan" {
+		if l := m.maxPayloadBytes() + (1 << 20); l > def {
+			return l
+		}
+	}
 	rest, ok := strings.CutPrefix(path, "/api/v1/")
 	if !ok {
 		return def
@@ -246,6 +274,7 @@ func (m *Manager) Start(ctx context.Context) error {
 			}
 		}
 	}
+	m.LoadInstalledWASM(ctx)
 	m.log.Info("plugins started", "active", m.active)
 	return nil
 }
@@ -523,12 +552,41 @@ func (m *Manager) List(ctx context.Context) ([]PluginInfo, error) {
 			Essential:    ess,
 		})
 	}
+	installedRows, err := m.db.QueryContext(ctx, `SELECT id, source, pubkey, manifest_json FROM installed_plugins`)
+	if err != nil {
+		return nil, err
+	}
+	type instRow struct {
+		source, pubkey string
+		mf             wasmplug.Manifest
+	}
+	installedWASM := make(map[string]instRow)
+	for installedRows.Next() {
+		var id, src, pub, mfJSON string
+		if err := installedRows.Scan(&id, &src, &pub, &mfJSON); err == nil {
+			var mf wasmplug.Manifest
+			_ = json.Unmarshal([]byte(mfJSON), &mf)
+			if mf.ID == "" {
+				mf.ID = id
+			}
+			installedWASM[id] = instRow{source: src, pubkey: pub, mf: mf}
+		}
+	}
+	_ = installedRows.Close()
+
+	seenWASM := make(map[string]bool)
 	m.extMu.RLock()
 	for _, mf := range m.wasmManifests {
+		seenWASM[mf.ID] = true
 		reqs := make([]string, len(mf.Requires))
 		for i, r := range mf.Requires {
 			reqs[i] = r.ID
 		}
+		en, ok := enabledMap[mf.ID]
+		if !ok {
+			en = true
+		}
+		ir := installedWASM[mf.ID]
 		out = append(out, PluginInfo{
 			ID:             mf.ID,
 			Name:           mf.Name,
@@ -537,9 +595,39 @@ func (m *Manager) List(ctx context.Context) ([]PluginInfo, error) {
 			Capabilities:   append([]string(nil), mf.Capabilities...),
 			Provides:       append([]string(nil), mf.Provides...),
 			Requires:       reqs,
-			Enabled:        true,
+			Enabled:        en,
 			Active:         true,
 			WASM:           true,
+			Source:         ir.source,
+			PubKey:         ir.pubkey,
+			LoadError:      m.wasmErrors[mf.ID],
+			SettingsSchema: mf.SettingsSchema,
+		})
+	}
+	for id, ir := range installedWASM {
+		if seenWASM[id] {
+			continue
+		}
+		mf := ir.mf
+		reqs := make([]string, len(mf.Requires))
+		for i, r := range mf.Requires {
+			reqs[i] = r.ID
+		}
+		en := enabledMap[id]
+		out = append(out, PluginInfo{
+			ID:             id,
+			Name:           mf.Name,
+			Version:        mf.Version,
+			Description:    mf.Description,
+			Capabilities:   append([]string(nil), mf.Capabilities...),
+			Provides:       append([]string(nil), mf.Provides...),
+			Requires:       reqs,
+			Enabled:        en,
+			Active:         false,
+			WASM:           true,
+			Source:         ir.source,
+			PubKey:         ir.pubkey,
+			LoadError:      m.wasmErrors[id],
 			SettingsSchema: mf.SettingsSchema,
 		})
 	}
@@ -559,6 +647,33 @@ func (m *Manager) SetEnabled(ctx context.Context, id string, enable bool) (Plugi
 		}
 	}
 	if target == nil {
+		// Check if it is an installed WASM plugin (toggled dynamically without restart).
+		var pub, sha, rel string
+		err := m.db.QueryRowContext(ctx, `SELECT pubkey, content_sha256, wpkg_path FROM installed_plugins WHERE id = ?`, id).Scan(&pub, &sha, &rel)
+		if err != nil {
+			return PluginInfo{}, ErrPluginNotFound
+		}
+		val := 0
+		if enable {
+			if err := m.loadOneInstalledWASM(ctx, id, pub, sha, rel); err != nil {
+				return PluginInfo{}, err
+			}
+			val = 1
+		} else {
+			_ = m.UnloadWASM(ctx, id)
+		}
+		if _, err := m.db.ExecContext(ctx, `UPDATE plugins SET enabled = ? WHERE id = ?`, val, id); err != nil {
+			return PluginInfo{}, err
+		}
+		list, err := m.List(ctx)
+		if err != nil {
+			return PluginInfo{}, err
+		}
+		for _, info := range list {
+			if info.ID == id {
+				return info, nil
+			}
+		}
 		return PluginInfo{}, ErrPluginNotFound
 	}
 	mf := target.Manifest()

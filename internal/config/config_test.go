@@ -11,7 +11,7 @@ import (
 
 func setEnv(t *testing.T, kv map[string]string) {
 	t.Helper()
-	for _, k := range []string{"LISTEN", "DATA_DIR", "LOG_LEVEL", "LOG_JSON", "SECURE_COOKIE", "TRUSTED_PROXIES"} {
+	for _, k := range []string{"LISTEN", "DATA_DIR", "LOG_LEVEL", "LOG_JSON", "SECURE_COOKIE", "TRUSTED_PROXIES", "PLUGIN_INSTALL_FROM_ADMIN", "MAX_PLUGIN_MB"} {
 		t.Setenv(brand.EnvPrefix+k, "")
 	}
 	for k, v := range kv {
@@ -34,6 +34,12 @@ func TestDefaultsAreSafe(t *testing.T) {
 	if len(c.TrustedProxies) != 0 {
 		t.Error("no proxy is trusted by default")
 	}
+	if c.PluginInstallFromAdmin {
+		t.Error("plugin install from admin UI must be disabled by default")
+	}
+	if c.MaxPluginMB != 32 {
+		t.Errorf("default MaxPluginMB = %d, want 32", c.MaxPluginMB)
+	}
 }
 
 func TestSecureCookieOptOut(t *testing.T) {
@@ -51,6 +57,7 @@ func TestBadValuesAreRefused(t *testing.T) {
 		"level":      {"LOG_LEVEL": "loud"},
 		"proxy":      {"TRUSTED_PROXIES": "10.0.0.1, not-an-ip"},
 		"proxy cidr": {"TRUSTED_PROXIES": "10.0.0.0/33"},
+		"plugin mb":  {"MAX_PLUGIN_MB": "999"},
 	} {
 		setEnv(t, kv)
 		if _, err := Load(); err == nil {
