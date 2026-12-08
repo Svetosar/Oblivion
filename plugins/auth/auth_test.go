@@ -859,3 +859,25 @@ func TestSetupBecomesUnavailableAfterCLIUserCreate(t *testing.T) {
 		"token": "anything", "username": "other", "password": adminPW,
 	}), 404)
 }
+
+func TestPasswordVerifier(t *testing.T) {
+	e := newEnv(t)
+	e.setupAdmin()
+
+	var pv sdk.PasswordVerifier = e.p
+
+	req := httptest.NewRequest("POST", "/api/v1/kernel/plugins/install", nil)
+	req.RemoteAddr = "192.0.2.99:1234"
+
+	if err := pv.VerifyPassword(context.Background(), req, 1, adminPW); err != nil {
+		t.Fatalf("valid password failed: %v", err)
+	}
+	for i := 0; i < 6; i++ {
+		if err := pv.VerifyPassword(context.Background(), req, 1, "wrong password"); !errors.Is(err, sdk.ErrInvalidPassword) {
+			t.Fatalf("attempt %d: want ErrInvalidPassword, got %v", i, err)
+		}
+	}
+	if err := pv.VerifyPassword(context.Background(), req, 1, adminPW); !errors.Is(err, sdk.ErrRateLimited) {
+		t.Fatalf("expected ErrRateLimited after 6 failures, got %v", err)
+	}
+}
