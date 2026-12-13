@@ -84,6 +84,7 @@ func run() error {
 
 	mgr := plugins.New(log, d, officialplugins.EssentialIDs...)
 	mgr.SetDataDir(cfg.DataDir)
+	mgr.SetPluginManagerConfig(cfg.PluginInstallFromAdmin, cfg.MaxPluginMB)
 	mgr.SetRuntime(sdk.Runtime{BrandName: brand.Name, SecureCookies: cfg.SecureCookie, ClientIP: httpx.ClientIPFunc(cfg.TrustedProxies)})
 	for _, p := range officialplugins.All() {
 		mgr.Register(p)
@@ -151,6 +152,8 @@ Usage:
   %[1]s user revoke-sessions <login|--all> [--yes]
   %[1]s user disable <login> [--yes] | enable <login>
   %[1]s plugin list | enable <id> | disable <id> [--yes]
+  %[1]s plugin keygen | pack | verify | inspect
+  %[1]s plugin install | update | remove | catalog
   %[1]s admin-path [--rotate] [--yes]            Print or rotate the secret admin URL
   %[1]s backup <file.tar.gz | ->                 Consistent SQLite + media backup
   %[1]s restore -                                Restore from stdin into an empty data dir

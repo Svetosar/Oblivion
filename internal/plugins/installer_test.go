@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -20,6 +21,7 @@ import (
 
 	"oblivion/internal/db"
 	"oblivion/internal/wpkg"
+	"oblivion/sdk"
 )
 
 func newInstallerTestMgr(t *testing.T) (*Manager, string) {
@@ -223,5 +225,96 @@ func TestBootIntegrityIsolationAndCatalogs(t *testing.T) {
 	}, priv)
 	if _, err := m.RefreshCatalog(ctx, "comm"); err == nil {
 		t.Fatal("expected serial rollback to be rejected")
+	}
+}
+
+type fakePasswordVerifier struct {
+	want string
+	hits int
+}
+
+func (f *fakePasswordVerifier) VerifyPassword(_ context.Context, _ *http.Request, _ int64, pw string) error {
+	f.hits++
+	if f.hits > 3 {
+		return sdk.ErrRateLimited
+	}
+	if pw != f.want {
+		return sdk.ErrInvalidPassword
+	}
+	return nil
+}
+
+func TestKernelPluginManagerAPI(t *testing.T) {
+	m, _ := newInstallerTestMgr(t)
+	m.SetPluginManagerConfig(false, 32) // Zero-Trust default: disabled
+	m.services[sdk.ServicePasswordVerifier] = &fakePasswordVerifier{want: "secret-pass"}
+
+	mux := http.NewServeMux()
+	m.RegisterKernelAPI(mux)
+
+	adminReq := func(method, target string, body io.Reader, ct string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, body)
+		if ct != "" {
+			req.Header.Set("Content-Type", ct)
+		}
+		pr := &sdk.Principal{UserID: 1, Username: "admin", Roles: []string{"admin"}, Perms: map[string]bool{"*": true}}
+		req = req.WithContext(sdk.WithPrincipal(req.Context(), pr))
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+
+	// Capabilities reports disabled=false, and mutating endpoints return 403.
+	w := adminReq("GET", "/api/v1/kernel/plugins/capabilities", nil, "")
+	if w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte(`"install_enabled":false`)) {
+		t.Fatalf("unexpected capabilities response: %d %s", w.Code, w.Body.String())
+	}
+	if w := adminReq("POST", "/api/v1/kernel/plugins/plan", bytes.NewBufferString(`{"source":"a/b"}`), "application/json"); w.Code != 403 {
+		t.Fatalf("expected 403 when install disabled, got %d", w.Code)
+	}
+
+	// Enable admin installation.
+	m.SetPluginManagerConfig(true, 32)
+	raw := makeWPKGBytes(t, "api_pkg", "1.0.0", nil, buildEchoWasm())
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	fw, err := mw.CreateFormFile("file", "plugin.wpkg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write(raw)
+	_ = mw.Close()
+
+	w = adminReq("POST", "/api/v1/kernel/plugins/plan", &mpBuf, mw.FormDataContentType())
+	if w.Code != 200 {
+		t.Fatalf("plan failed: %d %s", w.Code, w.Body.String())
+	}
+	var plan InstallPlan
+	if err := json.Unmarshal(w.Body.Bytes(), &plan); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrong password returns 403; valid password installs.
+	w = adminReq("POST", "/api/v1/kernel/plugins/install",
+		bytes.NewBufferString(`{"plan_id":"`+plan.PlanID+`","password":"wrong"}`), "application/json")
+	if w.Code != 403 {
+		t.Fatalf("expected 403 for wrong password, got %d", w.Code)
+	}
+	w = adminReq("POST", "/api/v1/kernel/plugins/install",
+		bytes.NewBufferString(`{"plan_id":"`+plan.PlanID+`","password":"secret-pass"}`), "application/json")
+	if w.Code != 200 {
+		t.Fatalf("expected 200 install, got %d %s", w.Code, w.Body.String())
+	}
+
+	// Delete with purge=true succeeds, then 4th password attempt hits 429 rate limit.
+	w = adminReq("DELETE", "/api/v1/kernel/plugins/api_pkg",
+		bytes.NewBufferString(`{"password":"secret-pass","purge":true,"cascade":false}`), "application/json")
+	if w.Code != 200 {
+		t.Fatalf("expected 200 delete, got %d %s", w.Code, w.Body.String())
+	}
+	w = adminReq("DELETE", "/api/v1/kernel/plugins/api_pkg",
+		bytes.NewBufferString(`{"password":"secret-pass","purge":true,"cascade":false}`), "application/json")
+	if w.Code != 429 {
+		t.Fatalf("expected 429 on rate limit, got %d", w.Code)
 	}
 }

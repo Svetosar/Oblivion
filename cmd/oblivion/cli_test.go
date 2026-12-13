@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -100,5 +102,49 @@ func TestDoctorTo(t *testing.T) {
 	s2 := out.String()
 	if strings.Contains(s2, "/<32-char>/admin/") || !strings.Contains(s2, "/admin/") {
 		t.Fatalf("expected revealed admin-path with showAdminPath=true:\n%s", s2)
+	}
+}
+
+func TestPluginCLIKeygenPackVerifyInstallRemove(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Config{DataDir: filepath.Join(dir, "data"), MaxPluginMB: 32}
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.Open(context.Background(), cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = d.Close()
+
+	keyPath := filepath.Join(dir, "author.key")
+	t.Setenv("WPKG_KEY_PASSPHRASE", "test-passphrase")
+	if err := runPlugin(cfg, []string{"keygen", "-o", keyPath}); err != nil {
+		t.Fatalf("keygen: %v", err)
+	}
+
+	mfPath := filepath.Join(dir, "manifest.json")
+	if err := os.WriteFile(mfPath, []byte(`{"id":"cli_pkg","name":"CLI Pkg","version":"1.0.0","api_version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wasmPath := filepath.Join(dir, "plugin.wasm")
+	if err := os.WriteFile(wasmPath, []byte{0x00, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pkgPath := filepath.Join(dir, "cli_pkg.wpkg")
+	if err := runPlugin(cfg, []string{"pack", "--manifest", mfPath, "--wasm", wasmPath, "--key", keyPath, "-o", pkgPath}); err != nil {
+		t.Fatalf("pack: %v", err)
+	}
+	if err := runPlugin(cfg, []string{"verify", pkgPath}); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if err := runPlugin(cfg, []string{"inspect", pkgPath}); err != nil {
+		t.Fatalf("inspect: %v", err)
+	}
+	if err := runPlugin(cfg, []string{"install", pkgPath, "--yes"}); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if err := runPlugin(cfg, []string{"remove", "cli_pkg", "--purge", "--yes"}); err != nil {
+		t.Fatalf("remove: %v", err)
 	}
 }
