@@ -799,3 +799,85 @@ func TestOneNetworkCannotOccupyAllHashSlots(t *testing.T) {
 	e.p.inflight.leave(ik)
 	want(t, e.client("192.0.2.60").login("admin", adminPW), 200)
 }
+
+func TestAdminRevokeSessions(t *testing.T) {
+	e := newEnv(t)
+	e.setupAdmin()
+
+	adm := NewAdmin(e.p.db)
+	if err := adm.Create(context.Background(), "editor1", "another valid password!", "editor"); err != nil {
+		t.Fatal(err)
+	}
+
+	c1 := e.client("192.0.2.70")
+	want(t, c1.login("admin", adminPW), 200)
+	want(t, c1.do("GET", "/me", nil), 200)
+
+	c2 := e.client("192.0.2.71")
+	want(t, c2.login("editor1", "another valid password!"), 200)
+	want(t, c2.do("GET", "/me", nil), 200)
+
+	if _, err := adm.RevokeSessions(context.Background(), "nobody"); !errors.Is(err, ErrNoSuchUser) {
+		t.Fatalf("expected ErrNoSuchUser, got %v", err)
+	}
+
+	n, err := adm.RevokeSessions(context.Background(), "admin")
+	if err != nil || n != 2 {
+		t.Fatalf("RevokeSessions(admin) = (%d, %v), want (2, nil)", n, err)
+	}
+	want(t, c1.do("GET", "/me", nil), 401)
+	want(t, c2.do("GET", "/me", nil), 200)
+
+	want(t, c1.login("admin", adminPW), 200)
+	nAll, err := adm.RevokeAllSessions(context.Background())
+	if err != nil || nAll < 2 {
+		t.Fatalf("RevokeAllSessions() = (%d, %v), want >=2", nAll, err)
+	}
+	want(t, c1.do("GET", "/me", nil), 401)
+	want(t, c2.do("GET", "/me", nil), 401)
+}
+
+func TestSetupBecomesUnavailableAfterCLIUserCreate(t *testing.T) {
+	e := newEnv(t)
+	if e.p.setupToken == "" {
+		t.Fatal("expected initial setupToken on empty DB")
+	}
+
+	// Simulate creating the first admin in a separate CLI process.
+	if err := NewAdmin(e.p.db).Create(context.Background(), "admin", adminPW, "admin"); err != nil {
+		t.Fatal(err)
+	}
+
+	c := e.client("192.0.2.80")
+	if st := decodeBody(t, c.do("GET", "/setup", nil)); st["available"] != false {
+		t.Fatalf("expected setup available=false after CLI user create, got %v", st)
+	}
+	if e.p.setupToken != "" {
+		t.Fatal("expected in-memory setupToken to be cleared")
+	}
+	want(t, c.do("POST", "/setup", map[string]string{
+		"token": "anything", "username": "other", "password": adminPW,
+	}), 404)
+}
+
+func TestPasswordVerifier(t *testing.T) {
+	e := newEnv(t)
+	e.setupAdmin()
+
+	var pv sdk.PasswordVerifier = e.p
+
+	req := httptest.NewRequest("POST", "/api/v1/kernel/plugins/install", nil)
+	req.RemoteAddr = "192.0.2.99:1234"
+
+	if err := pv.VerifyPassword(context.Background(), req, 1, adminPW); err != nil {
+		t.Fatalf("valid password failed: %v", err)
+	}
+	for i := 0; i < 6; i++ {
+		if err := pv.VerifyPassword(context.Background(), req, 1, "wrong password"); !errors.Is(err, sdk.ErrInvalidPassword) {
+			t.Fatalf("attempt %d: want ErrInvalidPassword, got %v", i, err)
+		}
+	}
+	if err := pv.VerifyPassword(context.Background(), req, 1, adminPW); !errors.Is(err, sdk.ErrRateLimited) {
+		t.Fatalf("expected ErrRateLimited after 6 failures, got %v", err)
+	}
+}

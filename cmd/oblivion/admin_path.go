@@ -14,16 +14,17 @@ import (
 )
 
 func runAdminPath(cfg config.Config, args []string) error {
-	rotate := false
-	switch len(args) {
-	case 0:
-	case 1:
-		if args[0] != "--rotate" {
-			return fmt.Errorf("usage: %s admin-path [--rotate]", brand.Slug)
+	args, yes := extractFlag(args, "--yes")
+	args, rotate := extractFlag(args, "--rotate")
+	if len(args) != 0 {
+		return fmt.Errorf("usage: %s admin-path [--rotate] [--yes]", brand.Slug)
+	}
+	if rotate {
+		if err := confirmDanger(os.Stdin, os.Stderr, isTerminalFile(os.Stdin),
+			"rotating the admin path invalidates the current admin URL after restart",
+			"yes", yes); err != nil {
+			return err
 		}
-		rotate = true
-	default:
-		return fmt.Errorf("usage: %s admin-path [--rotate]", brand.Slug)
 	}
 	if _, err := os.Stat(cfg.DBPath()); err != nil {
 		return fmt.Errorf("no database in %s: start the server first", cfg.DataDir)
@@ -47,6 +48,7 @@ func runAdminPath(cfg config.Config, args []string) error {
 	fmt.Println(admin.MountPath(prefix))
 	if rotate {
 		fmt.Fprintln(os.Stderr, "(takes effect after restart)")
+		logBreakGlass(os.Stderr, "admin_path.rotate", "admin")
 	}
 	return nil
 }

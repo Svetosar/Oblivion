@@ -46,6 +46,11 @@ const ServiceIdentity = "identity"
 // answers questions about account names. The service value must implement Accounts.
 const ServiceAccounts = "accounts"
 
+// ServicePasswordVerifier is the service name under which the authentication
+// plugin verifies an authenticated user's password through the rate-limited
+// attempt pipeline. The service value must implement PasswordVerifier.
+const ServicePasswordVerifier = "password_verifier"
+
 // Accounts lets other plugins check a public name against the account names
 // without learning them.
 type Accounts interface {
@@ -62,6 +67,10 @@ var (
 	ErrServiceMissing   = errors.New("sdk: service not available")
 	// ErrForbidden returned from Identity.Authenticate makes the kernel answer 403.
 	ErrForbidden = errors.New("sdk: forbidden")
+	// PasswordVerifier errors.
+	ErrInvalidPassword = errors.New("sdk: invalid password")
+	ErrRateLimited     = errors.New("sdk: too many attempts")
+	ErrTooBusy         = errors.New("sdk: server is busy")
 )
 
 // Manifest describes a plugin. It is data: what a plugin may do is exactly what
@@ -180,6 +189,12 @@ func (p *Principal) Can(perm string) bool {
 // or any other error for an internal failure (kernel answers 500, fail-closed).
 type Identity interface {
 	Authenticate(r *http.Request) (*Principal, error)
+}
+
+// PasswordVerifier verifies the current password of an authenticated user via
+// the auth plugin's rate limiter and Argon2id semaphore.
+type PasswordVerifier interface {
+	VerifyPassword(ctx context.Context, r *http.Request, userID int64, password string) error
 }
 
 type ctxKey struct{}

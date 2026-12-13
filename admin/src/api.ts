@@ -108,6 +108,18 @@ export interface User {
   disabled: boolean;
   created_at: number;
 }
+export interface PluginSchemaProp {
+  type?: string;
+  title?: string;
+  description?: string;
+  enum?: string[];
+  default?: unknown;
+}
+
+export interface PluginSettingsSchema {
+  properties?: Record<string, PluginSchemaProp>;
+}
+
 export interface PluginInfo {
   id: string;
   name: string;
@@ -119,6 +131,60 @@ export interface PluginInfo {
   enabled: boolean;
   active: boolean;
   essential: boolean;
+  wasm?: boolean;
+  source?: string;
+  pubkey?: string;
+  load_error?: string;
+  settings_schema?: PluginSettingsSchema;
+}
+
+export interface PluginCapabilities {
+  install_enabled: boolean;
+  max_plugin_mb: number;
+}
+
+export interface InstallPlanNode {
+  id: string;
+  name: string;
+  version: string;
+  source: string;
+  pubkey?: string;
+  content_sha256: string;
+  signed: boolean;
+  capabilities?: string[];
+  memory_mb: number;
+  update?: boolean;
+  prev_version?: string;
+}
+
+export interface InstallPlan {
+  plan_id: string;
+  root_id: string;
+  nodes: InstallPlanNode[];
+  warnings?: string[];
+  ram_warnings?: string[];
+  expires_at: string;
+}
+
+export interface CatalogPlugin {
+  id: string;
+  name: string;
+  description?: string;
+  version: string;
+  source: string;
+  pubkey: string;
+  min_host_ram_mb?: number;
+}
+
+export interface CatalogInfo {
+  id: string;
+  name: string;
+  url: string;
+  pubkey: string;
+  serial: number;
+  expires_at: string;
+  expired: boolean;
+  plugins: CatalogPlugin[];
 }
 
 // Alt text proposed for an uploaded image: the file name without its extension.

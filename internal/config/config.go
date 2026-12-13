@@ -23,9 +23,11 @@ type Config struct {
 	LogLevel       string         // debug|info|warn|error
 	LogJSON        bool           // JSON logs instead of text
 	SecureCookie   bool           // set Secure flag on cookies (must be true behind TLS)
-	MaxBodyBytes   int64          // default request body limit
-	ShutdownWait   time.Duration  // graceful shutdown timeout
-	TrustedProxies []netip.Prefix // peers whose X-Forwarded-For is honored
+	MaxBodyBytes           int64          // default request body limit
+	ShutdownWait           time.Duration  // graceful shutdown timeout
+	TrustedProxies         []netip.Prefix // peers whose X-Forwarded-For is honored
+	PluginInstallFromAdmin bool           // allow plugin install/remove/catalogs from Admin UI (default false)
+	MaxPluginMB            int            // max .wpkg payload size in MiB (default 32, max 128)
 }
 
 // DBPath returns the SQLite file path.
@@ -72,6 +74,17 @@ func Load() (Config, error) {
 	c.ShutdownWait = 15 * time.Second
 	if c.TrustedProxies, err = parseProxies(env("TRUSTED_PROXIES")); err != nil {
 		return c, err
+	}
+	if c.PluginInstallFromAdmin, err = envBool("PLUGIN_INSTALL_FROM_ADMIN", false); err != nil {
+		return c, err
+	}
+	c.MaxPluginMB = 32
+	if raw := env("MAX_PLUGIN_MB"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 128 {
+			return c, fmt.Errorf("%sMAX_PLUGIN_MB: must be integer 1..128", brand.EnvPrefix)
+		}
+		c.MaxPluginMB = n
 	}
 	switch c.LogLevel {
 	case "debug", "info", "warn", "error":

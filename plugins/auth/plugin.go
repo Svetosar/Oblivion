@@ -72,7 +72,7 @@ func (p *Plugin) Manifest() sdk.Manifest {
 		APIVersion:   sdk.APIVersion,
 		Description:  "Users, sessions, roles, CSRF protection and login rate limiting",
 		Capabilities: []sdk.Capability{sdk.CapDB, sdk.CapHTTPAPI, sdk.CapHooks, sdk.CapIdentity},
-		Provides:     []string{sdk.ServiceIdentity, sdk.ServiceAccounts},
+		Provides:     []string{sdk.ServiceIdentity, sdk.ServiceAccounts, sdk.ServicePasswordVerifier},
 		Permissions:  []string{permManageUsers},
 		Migrations:   migrationsFS,
 	}
@@ -94,6 +94,9 @@ func (p *Plugin) Init(ctx context.Context, h sdk.Host) error {
 		return err
 	}
 	if err := h.Provide(sdk.ServiceAccounts, p); err != nil {
+		return err
+	}
+	if err := h.Provide(sdk.ServicePasswordVerifier, p); err != nil {
 		return err
 	}
 	p.startCleanup()

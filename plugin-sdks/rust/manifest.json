@@ -1,0 +1,21 @@
+{
+  "id": "rust_demo",
+  "name": "Rust Demo Plugin",
+  "version": "0.1.0",
+  "api_version": 1,
+  "description": "Tier-1 Rust WASM starter plugin",
+  "capabilities": ["http.api", "storage.kv"],
+  "resources": {
+    "memory_mb": 16
+  },
+  "settings_schema": {
+    "type": "object",
+    "properties": {
+      "greeting": {
+        "type": "string",
+        "title": "Приветствие",
+        "default": "Привет!"
+      }
+    }
+  }
+}

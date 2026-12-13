@@ -17,6 +17,7 @@ import (
 	"oblivion/internal/config"
 	"oblivion/internal/httpx"
 	"oblivion/internal/plugins"
+	"oblivion/sdk"
 )
 
 // New builds the HTTP server. Routes are registered on a ServeMux (Go 1.22+ patterns).
@@ -41,8 +42,10 @@ func New(cfg config.Config, log *slog.Logger, d *sql.DB, mgr *plugins.Manager, a
 	adminUI := admin.Handler(adminPrefix, cfg.SecureCookie)
 	mux.Handle("GET "+mount, http.RedirectHandler(mount+"/", http.StatusMovedPermanently))
 	mux.Handle("GET "+mount+"/", adminUI)
-	mgr.RegisterKernelAPI(mux)
-	mux.Handle("/api/", adminGate(adminPrefix, cfg.SecureCookie, mgr.APIHandler()))
+	apiRoot := http.NewServeMux()
+	mgr.RegisterKernelAPI(apiRoot)
+	apiRoot.Handle("/", mgr.APIHandler())
+	mux.Handle("/api/", adminGate(adminPrefix, cfg.SecureCookie, apiRoot))
 	mux.Handle("/", mgr.PublicHandler())
 
 	// First is outermost. Security headers wrap everything, so even a panic
@@ -110,11 +113,15 @@ func adminGate(prefix string, secureCookie bool, next http.Handler) http.Handler
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if p == "/api/v1/auth/login" || p == "/api/v1/auth/setup" ||
-			p == "/api/v1/auth/challenge" || strings.HasPrefix(p, "/api/v1/auth/captcha/") {
-			c, err := r.Cookie(cookieName)
-			if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), want) != 1 {
-				http.NotFound(w, r)
-				return
+			p == "/api/v1/auth/challenge" || strings.HasPrefix(p, "/api/v1/auth/captcha/") ||
+			p == "/api/v1/auth/me" || strings.HasPrefix(p, "/api/v1/kernel/") ||
+			strings.HasPrefix(p, "/api/v1/ext/") {
+			if sdk.PrincipalFrom(r.Context()) == nil {
+				c, err := r.Cookie(cookieName)
+				if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), want) != 1 {
+					http.NotFound(w, r)
+					return
+				}
 			}
 		}
 		next.ServeHTTP(w, r)

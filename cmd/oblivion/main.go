@@ -36,6 +36,10 @@ func main() {
 }
 
 func run() error {
+	if len(os.Args) > 1 && (os.Args[1] == "help" || os.Args[1] == "-h" || os.Args[1] == "--help") {
+		fmt.Printf(cliUsage, brand.Slug)
+		return nil
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -44,6 +48,8 @@ func run() error {
 		switch os.Args[1] {
 		case "healthcheck":
 			return healthcheck(cfg)
+		case "doctor":
+			return runDoctor(cfg, os.Args[2:])
 		case "backup":
 			return runBackup(cfg, os.Args[2:])
 		case "user":
@@ -55,7 +61,7 @@ func run() error {
 		case "restore":
 			return runRestore(cfg, os.Args[2:])
 		default:
-			return fmt.Errorf("unknown command %q", os.Args[1])
+			return fmt.Errorf("unknown command %q; run `%s help`", os.Args[1], brand.Slug)
 		}
 	}
 	var lvl slog.Level
@@ -78,6 +84,7 @@ func run() error {
 
 	mgr := plugins.New(log, d, officialplugins.EssentialIDs...)
 	mgr.SetDataDir(cfg.DataDir)
+	mgr.SetPluginManagerConfig(cfg.PluginInstallFromAdmin, cfg.MaxPluginMB)
 	mgr.SetRuntime(sdk.Runtime{BrandName: brand.Name, SecureCookies: cfg.SecureCookie, ClientIP: httpx.ClientIPFunc(cfg.TrustedProxies)})
 	for _, p := range officialplugins.All() {
 		mgr.Register(p)
@@ -133,6 +140,26 @@ func runRestore(cfg config.Config, args []string) error {
 	fmt.Println("backup restored")
 	return nil
 }
+
+const cliUsage = `%[1]s — CMS server and break-glass operator CLI
+
+Usage:
+  %[1]s                                          Run the HTTP server
+  %[1]s doctor [--show-admin-path]               Check DB integrity, admins, plugins, admin URL
+  %[1]s user list                                List accounts
+  %[1]s user create <login> <role> [--generate]  Create admin|editor|author
+  %[1]s user reset-password <login> [--generate] [--yes]
+  %[1]s user revoke-sessions <login|--all> [--yes]
+  %[1]s user disable <login> [--yes] | enable <login>
+  %[1]s plugin list | enable <id> | disable <id> [--yes]
+  %[1]s plugin keygen | pack | verify | inspect
+  %[1]s plugin install | update | remove | catalog
+  %[1]s admin-path [--rotate] [--yes]            Print or rotate the secret admin URL
+  %[1]s backup <file.tar.gz | ->                 Consistent SQLite + media backup
+  %[1]s restore -                                Restore from stdin into an empty data dir
+  %[1]s healthcheck                              Probe local /healthz
+  %[1]s help                                     Show this help
+`
 
 // healthcheck probes the local /healthz; the scratch image has no curl.
 func healthcheck(cfg config.Config) error {

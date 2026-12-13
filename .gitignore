@@ -1,6 +1,7 @@
 /bin/
 /dist/
 /data/
+/docs/
 *.db
 *.db-wal
 *.db-shm
