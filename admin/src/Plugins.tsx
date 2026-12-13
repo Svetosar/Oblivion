@@ -260,6 +260,8 @@ export function PluginsPage() {
               <input
                 type="text"
                 style={{ flex: 1, minWidth: 240 }}
+                aria-label="Источник плагина (owner/repo[@tag] или HTTPS URL)"
+                spellCheck={false}
                 placeholder="owner/repo[@tag] или https://.../plugin.wpkg"
                 value={sourceInput}
                 onChange={(e) => setSourceInput(e.target.value)}
@@ -277,6 +279,7 @@ export function PluginsPage() {
               <input
                 type="file"
                 accept=".wpkg"
+                aria-label="Локальный файл .wpkg для офлайн-установки"
                 onChange={(e) => setOfflineFile(e.target.files?.[0] ?? null)}
               />
               <button
@@ -353,6 +356,8 @@ export function PluginsPage() {
               >
                 <input
                   type="password"
+                  aria-label="Пароль администратора для подтверждения установки"
+                  autoComplete="current-password"
                   placeholder="Пароль администратора для подтверждения"
                   value={installPass}
                   onChange={(e) => setInstallPass(e.target.value)}
@@ -472,6 +477,8 @@ export function PluginsPage() {
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                     <input
                       type="password"
+                      aria-label="Пароль администратора для подтверждения удаления"
+                      autoComplete="current-password"
                       placeholder="Пароль администратора"
                       value={removePass}
                       onChange={(e) => setRemovePass(e.target.value)}
@@ -581,6 +588,8 @@ export function PluginsPage() {
             <input
               type="url"
               style={{ flex: 1, minWidth: 240 }}
+              aria-label="HTTPS URL подписанного каталога плагинов (catalog.json)"
+              spellCheck={false}
               placeholder="https://.../catalog.json"
               value={catalogURL}
               onChange={(e) => setCatalogURL(e.target.value)}

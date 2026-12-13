@@ -1,4 +1,4 @@
-# Oblivion CMS (codename) — Project Rules for Gemini (Antigravity)
+# Oblivion CMS — Project Rules for Gemini (Antigravity)
 
 Small, privacy/security-first newspaper CMS. Go backend + React admin, "everything is a plugin".
 Target: 1 GB RAM, 1 CPU, Ubuntu amd64, Podman/Docker. **Beta deadline: 2026-12-04.**
@@ -20,7 +20,7 @@ License: AGPL-3.0-or-later (SPDX header in every Go file).
 - Check that the license of every new dependency (Go and npm) is AGPL-3.0-or-later compatible before adding it.
 - Git: small logical commits, every commit ends with `Co-Authored-By:` naming the model that actually authored the commit (`Co-Authored-By: Gemini <noreply@google.com>` or `Co-Authored-By: Claude <noreply@anthropic.com>`) ONLY. NEVER add a `Claude-Session:` trailer or any session URL. Never push unless asked. Keep `main` green on every commit (`make check`); work in feature branches.
 - Never commit untracked local planning/lock files (`planv4.md`, `planv5.md`, `skills-lock.json`, `*.test`, `*.out`).
-- The name "oblivion" is a codename: keep it centralized (`internal/brand`), never bake it into cookie names, headers, or plugin-visible strings.
+- Oblivion is the public product name; keep branding centralized in `internal/brand` and avoid baking it into generic cookie names or HTTP headers.
 - No CGO (`CGO_ENABLED=0`). Keep RAM low (`GOMEMLIMIT=256MiB`).
 - Project memory dir: `~/.claude/projects/-home-svetosar-oblivion/memory/` — read `progress-and-decisions.md` first on resume and update it when state changes.
 - Keep memory files `gotchas.md` (traps) and `bugs.md` (open defects) concise (one line per entry). Read both before a review and before proposing a fix; check whether there is a simpler cause or fix.

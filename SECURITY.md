@@ -46,9 +46,12 @@ The CMS follows a privacy- and security-first, fail-closed design for constraine
   - Media uploads are validated by magic bytes, capped at 24 MP, and stripped of EXIF metadata.
   - Responses with `Cache-Control: no-store` are never gzip-compressed (BREACH mitigation).
   - Strict `Content-Security-Policy` and `Permissions-Policy` headers are applied at the outermost middleware layer.
-- **WASM Plugin Sandbox (`wazero`, `wasip1` + JSON ABI):**
-  - Third-party WASM plugins run with linear memory page caps, execution timeouts, per-plugin KV quotas, capability checks, and no raw SQL access.
+- **WASM Plugin Sandbox (`wazero`, `wasip1` + JSON ABI) & `.wpkg` v1 Supply Chain:**
+  - Third-party WASM plugins run with linear memory page caps, execution timeouts, per-plugin KV quotas, strict capability allowlist (`storage.kv`/`kv`, `http.api`, `hooks` only), and no raw SQL access.
   - WASM hook subscriptions are restricted to `content.*` and `media.*` (never `auth.*` or `kernel.*`).
+  - Third-party plugins are distributed in the canonical single-file `.wpkg` v1 binary format (fixed 128-byte header, strict verify-before-parse `Ed25519ph` over `SHA-512`, no trailing bytes, zero-metadata gzip for signed packages only).
+  - Network installs and updates enforce `Ed25519ph` signatures, TOFU public-key pinning, anti-downgrade protection, SSRF-safe HTTPS downloads (blocking private/loopback/link-local IPs after DNS), and signed `catalog.json` anti-rollback/anti-freeze (`serial` + `expires_at`).
+  - Web-based plugin installation/removal is disabled by default (`OBLIVION_PLUGIN_INSTALL_FROM_ADMIN=false`, Zero-Trust) and requires admin password re-verification via the rate-limited `PasswordVerifier` when enabled.
   - Admin plugin settings are rendered strictly from a validated JSON Schema—no third-party JavaScript runs in the admin UI.
   - *Trust boundary note:* compiled-in native plugins (`plugins/*`) run in-process and are treated as trusted code; capability boundaries are a hard sandbox only for WASM plugins.
 - **Container & Runtime Hardening:**

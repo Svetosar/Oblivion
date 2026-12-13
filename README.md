@@ -1,11 +1,11 @@
-# Oblivion CMS (codename)
+# Oblivion CMS
 
 > [!WARNING]
-> **AI-authored alpha software:** This project's code, tests, and documentation were written with AI assistance. It is in active alpha development—review the configuration, test it in a non-critical environment, and keep regular backups before relying on it in production.
+> **AI-authored software:** This project's code, tests, and documentation were written with AI assistance. Review the configuration, test it in a non-critical environment, and keep regular backups before relying on it in production.
 
 A small newspaper and editorial CMS. Go backend, React admin panel, everything is a plugin.
 One static binary, SQLite, no CGO. It runs on 1 CPU and 1 GB of RAM.
-License: AGPL-3.0-or-later. Status: beta, the plugin API (`sdk/`) is unstable.
+License: AGPL-3.0-or-later. Version: `v0.2.0` (`sdk/` v1 + `.wpkg` v1 WASM plugin runtime).
 
 The public site and admin panel are in Russian.
 
@@ -48,7 +48,9 @@ All emergency and administrative commands run directly inside the container agai
 | `docker compose exec oblivion /oblivion user reset-password LOGIN [--generate]` | reset password and end all sessions (asks to type `LOGIN` in TTY) |
 | `docker compose exec oblivion /oblivion user revoke-sessions LOGIN \| --all` | immediately end active sessions without changing passwords |
 | `docker compose exec oblivion /oblivion user disable LOGIN \| enable LOGIN` | disable/enable account (last active admin cannot be disabled) |
-| `docker compose exec oblivion /oblivion plugin list \| enable ID \| disable ID` | list or toggle plugins (takes effect after `docker compose restart`) |
+| `docker compose exec oblivion /oblivion plugin list \| enable ID \| disable ID` | list or toggle plugins (WASM plugins toggle live; built-ins after restart) |
+| `docker compose exec oblivion /oblivion plugin keygen \| pack \| verify \| inspect` | author & inspect self-signed `.wpkg` v1 plugin packages |
+| `docker compose exec oblivion /oblivion plugin install \| update \| remove \| catalog` | decentralized `.wpkg` plugin & signed catalog management |
 | `docker compose exec oblivion /oblivion admin-path [--rotate]` | print or rotate the secret admin URL (`--rotate` takes effect after restart) |
 | `docker compose exec -T oblivion /oblivion backup - > backup.tar.gz` | consistent hot snapshot (SQLite `VACUUM INTO` + media) |
 | `docker compose exec -T oblivion /oblivion restore - < backup.tar.gz` | restore into an empty `/data` directory |
@@ -90,6 +92,8 @@ Accounts and backups are then managed with the helper, or by one-shot containers
 | `OBLIVION_TRUSTED_PROXIES` | empty | IPs or CIDRs whose `X-Forwarded-For` is trusted |
 | `OBLIVION_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `OBLIVION_LOG_JSON` | `false` (`true` in the image) | JSON log lines |
+| `OBLIVION_PLUGIN_INSTALL_FROM_ADMIN` | `false` | allow `.wpkg` install/remove/catalogs from Admin UI (Zero-Trust default: CLI only) |
+| `OBLIVION_MAX_PLUGIN_MB` | `32` | max `.wpkg` payload size in MiB (`1..128`) |
 
 `TRUSTED_PROXIES` matters: without it every visitor behind your proxy has the proxy's address, so the sign-in
 throttle treats all visitors as one client. The server logs a warning when it sees `X-Forwarded-For` from a peer it does not trust.
