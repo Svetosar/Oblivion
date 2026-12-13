@@ -318,3 +318,59 @@ func TestKernelPluginManagerAPI(t *testing.T) {
 		t.Fatalf("expected 429 on rate limit, got %d", w.Code)
 	}
 }
+
+func TestWASMTopologicalBootAndToggleDeps(t *testing.T) {
+	m, _ := newInstallerTestMgr(t)
+	ctx := context.Background()
+	echo := buildEchoWasm()
+
+	installWithDeps := func(id string, reqIDs ...string) {
+		mfMap := map[string]any{
+			"id": id, "name": id, "version": "1.0.0", "api_version": 1,
+		}
+		if len(reqIDs) > 0 {
+			var reqs []map[string]string
+			for _, r := range reqIDs {
+				reqs = append(reqs, map[string]string{"id": r, "version": ">=1.0.0", "source": "offline"})
+			}
+			mfMap["requires"] = reqs
+		}
+		mfRaw, _ := json.Marshal(mfMap)
+		var buf bytes.Buffer
+		if err := wpkg.Pack(&buf, mfRaw, echo, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := m.PlanOffline(ctx, 1, bytes.NewReader(buf.Bytes()), ResolveOptions{})
+		if err != nil {
+			t.Fatalf("PlanOffline %s: %v", id, err)
+		}
+		if _, err := m.CommitPlan(ctx, 1, plan.PlanID); err != nil {
+			t.Fatalf("CommitPlan %s: %v", id, err)
+		}
+	}
+
+	// Install aaa_base and zzz_child (alphabetical order would fail if zzz_child depended on something after it;
+	// also test "zzz_base" with "aaa_child" so alphabetical order is WRONG without topo sort).
+	installWithDeps("zzz_base")
+	installWithDeps("aaa_child", "zzz_base")
+
+	// Disabling zzz_base while aaa_child is enabled must fail with ErrReverseDependency.
+	if _, err := m.SetEnabled(ctx, "zzz_base", false); !errors.Is(err, ErrReverseDependency) {
+		t.Fatalf("expected ErrReverseDependency when disabling zzz_base, got %v", err)
+	}
+
+	// Unload both and reload via LoadInstalledWASM: topological order must load zzz_base before aaa_child.
+	_ = m.UnloadWASM(ctx, "aaa_child")
+	_ = m.UnloadWASM(ctx, "zzz_base")
+	m.LoadInstalledWASM(ctx)
+
+	list, err := m.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range list {
+		if (item.ID == "zzz_base" || item.ID == "aaa_child") && (!item.Active || item.LoadError != "") {
+			t.Fatalf("expected %s active without error, got %+v", item.ID, item)
+		}
+	}
+}

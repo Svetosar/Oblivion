@@ -679,16 +679,48 @@ func (m *Manager) RemovePlugin(ctx context.Context, id string, purge, cascade bo
 	return order, nil
 }
 
-// LoadInstalledWASM loads all enabled installed WASM plugins at server startup.
-// Tampered or corrupted packages are isolated (logged + recorded in wasmErrors)
-// without stopping the server.
+func (m *Manager) checkWASMDepsActive(ctx context.Context, mf wasmplug.Manifest) error {
+	if len(mf.Requires) == 0 {
+		return nil
+	}
+	installed, _, err := m.currentInstalledMeta(ctx)
+	if err != nil {
+		return err
+	}
+	enabledMap, err := m.loadEnabledMap(ctx)
+	if err != nil {
+		return err
+	}
+	m.extMu.RLock()
+	defer m.extMu.RUnlock()
+	for _, dep := range mf.Requires {
+		meta, ok := installed[dep.ID]
+		if !ok {
+			return fmt.Errorf("missing required plugin %q", dep.ID)
+		}
+		if meta.BuiltIn {
+			if en, exists := enabledMap[dep.ID]; exists && !en {
+				return fmt.Errorf("required built-in plugin %q is disabled", dep.ID)
+			}
+			continue
+		}
+		if _, active := m.wasmPlugins[dep.ID]; !active {
+			return fmt.Errorf("required WASM plugin %q is not active", dep.ID)
+		}
+	}
+	return nil
+}
+
+// LoadInstalledWASM loads all enabled installed WASM plugins at server startup
+// in topological dependency order. Tampered or dependency-broken packages are
+// isolated (logged + recorded in wasmErrors) without stopping the server.
 func (m *Manager) LoadInstalledWASM(ctx context.Context) {
 	m.cleanupStaleStaging()
 	if m.dataDir == "" {
 		return
 	}
 	rows, err := m.db.QueryContext(ctx, `
-		SELECT ip.id, ip.pubkey, ip.content_sha256, ip.wpkg_path, p.enabled
+		SELECT ip.id, ip.pubkey, ip.content_sha256, ip.wpkg_path, ip.manifest_json, p.enabled
 		FROM installed_plugins ip
 		JOIN plugins p ON p.id = ip.id`)
 	if err != nil {
@@ -697,19 +729,62 @@ func (m *Manager) LoadInstalledWASM(ctx context.Context) {
 	}
 	type row struct {
 		id, pub, sha, rel string
+		mf                wasmplug.Manifest
 		enabled           int
 	}
-	var list []row
+	byID := make(map[string]row)
 	for rows.Next() {
 		var r row
-		if err := rows.Scan(&r.id, &r.pub, &r.sha, &r.rel, &r.enabled); err == nil {
-			list = append(list, r)
+		var mfJSON string
+		if err := rows.Scan(&r.id, &r.pub, &r.sha, &r.rel, &mfJSON, &r.enabled); err == nil {
+			_ = json.Unmarshal([]byte(mfJSON), &r.mf)
+			byID[r.id] = r
 		}
 	}
 	_ = rows.Close()
 
-	for _, item := range list {
-		if item.enabled == 0 {
+	// Topological sort over enabled installed WASM plugins.
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
+	state := make(map[string]int, len(byID))
+	var order []row
+	var visit func(id string)
+	visit = func(id string) {
+		if state[id] != unvisited {
+			return
+		}
+		state[id] = visiting
+		r, ok := byID[id]
+		if !ok || r.enabled == 0 {
+			state[id] = visited
+			return
+		}
+		for _, dep := range r.mf.Requires {
+			if _, isWASM := byID[dep.ID]; isWASM {
+				visit(dep.ID)
+			}
+		}
+		state[id] = visited
+		order = append(order, r)
+	}
+	var ids []string
+	for id := range byID {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		visit(id)
+	}
+
+	for _, item := range order {
+		if err := m.checkWASMDepsActive(ctx, item.mf); err != nil {
+			m.log.Error("wasm plugin dependency unsatisfied; isolating plugin", "plugin", item.id, "err", err)
+			m.extMu.Lock()
+			m.wasmErrors[item.id] = err.Error()
+			m.extMu.Unlock()
 			continue
 		}
 		if err := m.loadOneInstalledWASM(ctx, item.id, item.pub, item.sha, item.rel); err != nil {

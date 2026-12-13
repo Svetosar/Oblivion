@@ -90,6 +90,8 @@ func (m *Manager) handleSetPlugin(w http.ResponseWriter, r *http.Request) {
 		sdk.WriteError(w, http.StatusNotFound, "plugin not found")
 	case errors.Is(err, ErrPluginEssential):
 		sdk.WriteError(w, http.StatusConflict, "essential plugin cannot be disabled")
+	case errors.Is(err, ErrReverseDependency):
+		sdk.WriteError(w, http.StatusConflict, err.Error())
 	case err != nil:
 		m.log.Error("set plugin enabled", "plugin", r.PathValue("id"), "err", err)
 		sdk.WriteError(w, http.StatusInternalServerError, "internal error")

@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "api_version": 1,
   "description": "Tier-1 Go/TinyGo WASM starter plugin",
-  "capabilities": ["http.api", "kv"],
+  "capabilities": ["http.api", "storage.kv"],
   "resources": {
     "memory_mb": 16
   },

@@ -99,6 +99,13 @@ func ParseManifest(b []byte) (Manifest, error) {
 			return Manifest{}, fmt.Errorf("manifest: hook %q is not allowed for WASM plugins (only content.* and media.*)", h)
 		}
 	}
+	for _, c := range m.Capabilities {
+		switch c {
+		case "storage.kv", "kv", "http.api", "hooks":
+		default:
+			return Manifest{}, fmt.Errorf("manifest: capability %q is not allowed for WASM plugins", c)
+		}
+	}
 	return m, nil
 }
 
@@ -176,10 +183,11 @@ func (m Manifest) MaxInFlight() int {
 	return 2
 }
 
-// HasCapability reports whether the manifest declares cap.
+// HasCapability reports whether the manifest declares cap ("kv" and "storage.kv" are aliases).
 func (m Manifest) HasCapability(cap string) bool {
+	isKV := cap == "kv" || cap == "storage.kv"
 	for _, c := range m.Capabilities {
-		if c == cap {
+		if c == cap || (isKV && (c == "kv" || c == "storage.kv")) {
 			return true
 		}
 	}

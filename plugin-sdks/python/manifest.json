@@ -1,0 +1,12 @@
+{
+  "id": "python_demo",
+  "name": "Python Demo Plugin",
+  "version": "0.1.0",
+  "api_version": 1,
+  "description": "Tier-2 Python WASI starter plugin (requires >= 1 GB host RAM)",
+  "capabilities": ["http.api", "storage.kv"],
+  "resources": {
+    "memory_mb": 64,
+    "min_host_ram_mb": 1024
+  }
+}

@@ -468,3 +468,31 @@ func TestManifestHookAllowlistAndSettingsValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestManifestCapabilitiesAllowlistAndAlias(t *testing.T) {
+	for _, badCap := range []string{"db", "identity", "storage.files", "exec"} {
+		_, err := ParseManifest([]byte(`{
+			"id": "badcap",
+			"name": "BadCap",
+			"version": "1.0.0",
+			"api_version": 1,
+			"capabilities": ["` + badCap + `"]
+		}`))
+		if err == nil {
+			t.Fatalf("expected capability %q to be rejected", badCap)
+		}
+	}
+	mf, err := ParseManifest([]byte(`{
+		"id": "kvcap",
+		"name": "KVCap",
+		"version": "1.0.0",
+		"api_version": 1,
+		"capabilities": ["storage.kv", "http.api"]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !mf.HasCapability("kv") || !mf.HasCapability("storage.kv") || !mf.HasCapability("http.api") {
+		t.Fatal("expected storage.kv alias to satisfy both kv and storage.kv")
+	}
+}

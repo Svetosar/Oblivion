@@ -648,18 +648,41 @@ func (m *Manager) SetEnabled(ctx context.Context, id string, enable bool) (Plugi
 	}
 	if target == nil {
 		// Check if it is an installed WASM plugin (toggled dynamically without restart).
-		var pub, sha, rel string
-		err := m.db.QueryRowContext(ctx, `SELECT pubkey, content_sha256, wpkg_path FROM installed_plugins WHERE id = ?`, id).Scan(&pub, &sha, &rel)
+		var pub, sha, rel, mfJSON string
+		err := m.db.QueryRowContext(ctx, `SELECT pubkey, content_sha256, wpkg_path, manifest_json FROM installed_plugins WHERE id = ?`, id).Scan(&pub, &sha, &rel, &mfJSON)
 		if err != nil {
 			return PluginInfo{}, ErrPluginNotFound
 		}
+		var mf wasmplug.Manifest
+		_ = json.Unmarshal([]byte(mfJSON), &mf)
+
 		val := 0
 		if enable {
+			if err := m.checkWASMDepsActive(ctx, mf); err != nil {
+				return PluginInfo{}, err
+			}
 			if err := m.loadOneInstalledWASM(ctx, id, pub, sha, rel); err != nil {
 				return PluginInfo{}, err
 			}
 			val = 1
 		} else {
+			enabledMap, err := m.loadEnabledMap(ctx)
+			if err != nil {
+				return PluginInfo{}, err
+			}
+			installed, _, err := m.currentInstalledMeta(ctx)
+			if err != nil {
+				return PluginInfo{}, err
+			}
+			activeMeta := make(map[string]InstalledMeta)
+			for k, meta := range installed {
+				if meta.BuiltIn || enabledMap[k] {
+					activeMeta[k] = meta
+				}
+			}
+			if _, err := CheckDependents(id, activeMeta, false); err != nil {
+				return PluginInfo{}, err
+			}
 			_ = m.UnloadWASM(ctx, id)
 		}
 		if _, err := m.db.ExecContext(ctx, `UPDATE plugins SET enabled = ? WHERE id = ?`, val, id); err != nil {
