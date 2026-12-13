@@ -37,10 +37,11 @@ const (
 	AlgUnsigned   uint8 = 0
 	AlgEd25519ph  uint8 = 1
 	FlagGzipWASM  uint8 = 0x01
-	MaxManifest   int   = 64 << 10        // 64 KiB
-	DefaultMaxMB  int   = 32              // 32 MiB compressed/raw payload
-	MaxUncompWASM int   = 64 << 20        // 64 MiB uncompressed WASM cap
-	PackageCtx          = "wpkg-v1"       // Ed25519ph domain separation
+	MaxManifest   int   = 64 << 10         // 64 KiB
+	DefaultMaxMB  int   = 32               // 32 MiB default server payload limit
+	MaxPayloadCap int   = 128 << 20        // 128 MiB hard format payload cap
+	MaxUncompWASM int   = 128 << 20        // 128 MiB uncompressed WASM cap
+	PackageCtx          = "wpkg-v1"        // Ed25519ph domain separation
 	CatalogCtx          = "wpkg-catalog-v1"
 )
 
@@ -124,7 +125,7 @@ func Pack(w io.Writer, manifest, wasm []byte, priv ed25519.PrivateKey, compress 
 		payload = buf.Bytes()
 	}
 
-	if len(payload) > DefaultMaxMB<<20 {
+	if len(payload) > MaxPayloadCap {
 		return ErrTooLarge
 	}
 

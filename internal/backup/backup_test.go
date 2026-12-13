@@ -417,3 +417,38 @@ func TestRestoreRefusesOversizedTrailingGzip(t *testing.T) {
 		t.Errorf("left %d entries", len(left))
 	}
 }
+
+func TestBackupSkipsTransientPluginDirs(t *testing.T) {
+	dataDir, dbPath := liveData(t)
+	for _, rel := range []string{
+		"plugins/.staging/plan1/tmp.wpkg",
+		"plugins/foo.new/plugin.wpkg",
+		"plugins/foo.old/plugin.wpkg",
+		"plugins/foo/plugin.wpkg",
+	} {
+		p := filepath.Join(dataDir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var buf bytes.Buffer
+	if err := Write(context.Background(), &buf, dataDir, dbPath); err != nil {
+		t.Fatal(err)
+	}
+	_, names := extract(t, buf.Bytes())
+	if !slices.Contains(names, "plugins/foo/plugin.wpkg") {
+		t.Fatalf("missing real plugin file in backup: %v", names)
+	}
+	for _, bad := range []string{
+		"plugins/.staging/plan1/tmp.wpkg",
+		"plugins/foo.new/plugin.wpkg",
+		"plugins/foo.old/plugin.wpkg",
+	} {
+		if slices.Contains(names, bad) {
+			t.Fatalf("transient file %s leaked into backup: %v", bad, names)
+		}
+	}
+}

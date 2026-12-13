@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"oblivion/internal/db"
 )
@@ -84,6 +85,9 @@ func Write(ctx context.Context, w io.Writer, dataDir, dbPath string) error {
 		name := filepath.ToSlash(rel)
 		switch {
 		case e.IsDir():
+			if base := e.Name(); base == ".staging" || strings.HasSuffix(base, ".new") || strings.HasSuffix(base, ".old") {
+				return filepath.SkipDir
+			}
 			return tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: name + "/", Mode: 0o700})
 		case e.Type().IsRegular():
 			if err := addFile(tw, path, name); !errors.Is(err, fs.ErrNotExist) {

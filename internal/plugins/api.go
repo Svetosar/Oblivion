@@ -3,11 +3,13 @@
 package plugins
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"oblivion/internal/wasmplug"
 	"oblivion/internal/wpkg"
@@ -243,6 +245,10 @@ func (m *Manager) handlePluginPlan(w http.ResponseWriter, r *http.Request) {
 	if !needAdmin(w, r) || !m.requireInstallEnabled(w) {
 		return
 	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(2 * time.Minute))
+	_ = rc.SetWriteDeadline(time.Now().Add(2 * time.Minute))
+
 	pr := sdk.PrincipalFrom(r.Context())
 	ct := r.Header.Get("Content-Type")
 	if strings.HasPrefix(ct, "multipart/form-data") {
@@ -280,7 +286,9 @@ func (m *Manager) handlePluginPlan(w http.ResponseWriter, r *http.Request) {
 		sdk.WriteError(w, http.StatusBadRequest, "expected JSON {\"source\": string} or multipart file")
 		return
 	}
-	plan, err := m.PlanRemote(r.Context(), pr.UserID, in.Source, ResolveOptions{})
+	planCtx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	plan, err := m.PlanRemote(planCtx, pr.UserID, in.Source, ResolveOptions{})
 	if err != nil {
 		m.writePlanError(w, err)
 		return

@@ -58,7 +58,14 @@ func (b *wasmBridge) Log(level, msg string) {
 }
 
 func (b *wasmBridge) EmitAction(ctx context.Context, hook string, payload []byte) error {
-	b.bus.doAction(ctx, hook, payload)
+	if len(payload) == 0 {
+		b.bus.doAction(ctx, hook, json.RawMessage("null"))
+		return nil
+	}
+	if !json.Valid(payload) {
+		return errors.New("wasm action payload must be valid JSON")
+	}
+	b.bus.doAction(ctx, hook, json.RawMessage(append([]byte(nil), payload...)))
 	return nil
 }
 
