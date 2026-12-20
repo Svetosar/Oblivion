@@ -246,3 +246,25 @@ func TestListFiltersRubricAndSearch(t *testing.T) {
 	}
 	want(t, e.do(alice, "GET", "/api/v1/content/items?q="+strings.Repeat("а", 101), nil), 400)
 }
+
+func TestSearchIncludesOldArchiveAndPaginates(t *testing.T) {
+	e := newEnv(t)
+	_, err := e.p.db.Exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 10000)
+		INSERT INTO content_items(kind, slug, title, body_md, body_html, status, author_id, author_name, created_at, updated_at)
+		SELECT 'post', 'archive-' || x, CASE WHEN x IN (1, 5000, 5001) THEN 'Архивный Маяк' ELSE 'Другой' END,
+		'', '', 'draft', 1, 'Author', x, x FROM n`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for offset, wantID := range []float64{5001, 5000, 1} {
+		w := e.do(alice, "GET", fmt.Sprintf("/api/v1/content/items?kind=post&q=МАЯК&limit=1&offset=%d", offset), nil)
+		want(t, w, 200)
+		var items []map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &items); err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != 1 || items[0]["id"] != wantID {
+			t.Fatalf("offset %d: %v", offset, items)
+		}
+	}
+}

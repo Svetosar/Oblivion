@@ -249,8 +249,11 @@ export function PluginsPage() {
 
       {!installEnabled ? (
         <div className="info" role="status">
-          Веб-установка и удаление плагинов отключены политикой Zero-Trust. Для управления используйте CLI{" "}
-          <code>/oblivion plugin install</code> или включите <code>OBLIVION_PLUGIN_INSTALL_FROM_ADMIN=true</code>.
+          Установка и удаление плагинов через панель отключены. Обратитесь к оператору сервера.
+          <details><summary>Информация для оператора</summary>
+            Используйте <code style={{ overflowWrap: "anywhere" }}>/oblivion plugin install</code> или включите{" "}
+            <code style={{ overflowWrap: "anywhere" }}>OBLIVION_PLUGIN_INSTALL_FROM_ADMIN=true</code>.
+          </details>
         </div>
       ) : (
         <section className="card">

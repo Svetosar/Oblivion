@@ -52,7 +52,7 @@ All emergency and administrative commands run directly inside the container agai
 | `docker compose exec oblivion /oblivion plugin keygen \| pack \| verify \| inspect` | author & inspect self-signed `.wpkg` v1 plugin packages |
 | `docker compose exec oblivion /oblivion plugin install \| update \| remove \| catalog` | decentralized `.wpkg` plugin & signed catalog management |
 | `docker compose exec oblivion /oblivion admin-path [--rotate]` | print or rotate the secret admin URL (`--rotate` takes effect after restart) |
-| `docker compose exec -T oblivion /oblivion backup - > backup.tar.gz` | consistent hot snapshot (SQLite `VACUUM INTO` + media) |
+| `docker compose exec -T oblivion /oblivion backup - > backup.tar.gz` | hot SQLite snapshot and media copy (pause media deletion during backup) |
 | `docker compose exec -T oblivion /oblivion restore - < backup.tar.gz` | restore into an empty `/data` directory |
 
 Destructive commands require interactive confirmation in a TTY (`yes`, `LOGIN`, or `ALL`), and refuse to run in non-interactive scripts unless `--yes` is passed.
@@ -114,7 +114,7 @@ Measured on `localhost/oblivion:dev` (`--read-only --cap-drop=ALL --security-opt
 
 ## Backup, restore, update
 
-- Backup: `docker compose exec -T oblivion /oblivion backup - > backup-$(date +%F).tar.gz`. It is safe while the server runs. Keep copies off the host.
+- Backup: `docker compose exec -T oblivion /oblivion backup - > backup-$(date +%F).tar.gz`. The server may stay running, but pause media deletion until the backup finishes: the database snapshot and file copy are taken at different times. Keep copies off the host.
 - Restore: `docker compose exec -T oblivion /oblivion restore - < backup.tar.gz` into an empty `/data` directory.
   The archive is checked (checksum, one database, no traversal or links) and the database is integrity-checked before use.
 - Update: back up first, then `docker compose pull && docker compose up -d`.

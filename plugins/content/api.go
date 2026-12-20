@@ -186,7 +186,7 @@ func (p *Plugin) handleList(w http.ResponseWriter, r *http.Request) {
 	if search == "" {
 		args = append(args, limit, offset)
 	} else {
-		querySuffix = " LIMIT 5000"
+		querySuffix = ""
 	}
 	rows, err := p.db.QueryContext(r.Context(),
 		`SELECT id, kind, slug, title, status, author_id, author_name, created_at, updated_at, published_at, rubric_id, placement

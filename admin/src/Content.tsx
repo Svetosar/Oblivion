@@ -12,6 +12,9 @@ export function ContentList({ me, query }: { me: Me; query: string }) {
   const [rubrics, setRubrics] = useState<Rubric[]>([]);
   const [more, setMore] = useState(false);
   const [err, setErr] = useState("");
+  const generation = useRef(0);
+  const loadingMore = useRef(false);
+  const [moreBusy, setMoreBusy] = useState(false);
 
   const [statusFilter, setStatusFilter] = useState("");
   const [rubricFilter, setRubricFilter] = useState("");
@@ -49,28 +52,39 @@ export function ContentList({ me, query }: { me: Me; query: string }) {
   };
 
   useEffect(() => {
+    const current = ++generation.current;
+    loadingMore.current = false;
+    setMoreBusy(false);
     setItems(null);
     setMore(false);
     setErr("");
     api<Item[]>("GET", `/content/items?${buildQS(0)}`).then(
       (r) => {
+        if (generation.current !== current) return;
         setItems(r);
         setMore(r.length === LIST_PAGE);
       },
-      (e) => setErr(errMsg(e)),
+      (e) => { if (generation.current === current) setErr(errMsg(e)); },
     );
+    return () => { generation.current++; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind, statusFilter, rubricFilter, searchQuery]);
 
   const showMore = () => {
-    if (!items) return;
+    if (!items || loadingMore.current) return;
+    loadingMore.current = true;
+    setMoreBusy(true);
+    const current = generation.current;
     api<Item[]>("GET", `/content/items?${buildQS(items.length)}`).then(
       (r) => {
+        if (generation.current !== current) return;
         setItems((cur) => mergeById(cur ?? [], r));
         setMore(r.length === LIST_PAGE);
       },
-      (e) => setErr(errMsg(e)),
-    );
+      (e) => { if (generation.current === current) setErr(errMsg(e)); },
+    ).finally(() => {
+      if (generation.current === current) { loadingMore.current = false; setMoreBusy(false); }
+    });
   };
 
   const hasFilters = kind === "post" && !!(statusFilter || rubricFilter || searchQuery);
@@ -233,7 +247,7 @@ export function ContentList({ me, query }: { me: Me; query: string }) {
       )}
       {more && (
         <div className="row" style={{ justifyContent: "center" }}>
-          <button type="button" onClick={showMore}>
+          <button type="button" onClick={showMore} disabled={moreBusy}>
             Показать ещё
           </button>
         </div>
@@ -278,7 +292,9 @@ export function ContentEditor({ me, idOrNew, query, onKind, mediaActive = true }
   // The address the item has on the site now; changing it breaks links to a published item.
   const [live, setLive] = useState<{ slug: string; published: boolean } | null>(null);
   const [err, setErr] = useState("");
-  const [preview, setPreview] = useState("");
+  const [preview, setPreview] = useState<{ body: string; html: string } | null>(null);
+  const [previewError, setPreviewError] = useState("");
+  const [previewRetry, setPreviewRetry] = useState(0);
   const [picker, setPicker] = useState<null | "body" | "cover">(null);
   const [tab, setTab] = useState<"write" | "preview">("write");
   const ta = useRef<HTMLTextAreaElement>(null);
@@ -341,20 +357,22 @@ export function ContentEditor({ me, idOrNew, query, onKind, mediaActive = true }
 
   // Server-side preview: exactly the sanitizer that publishing uses.
   useEffect(() => {
+    if (tab !== "preview") return;
     let cancelled = false;
+    setPreviewError("");
     const t = setTimeout(() => {
       api<{ html: string }>("POST", "/content/preview", { body_md: body }).then(
         (r) => {
-          if (!cancelled) setPreview(r.html);
+          if (!cancelled) setPreview({ body, html: r.html });
         },
-        () => {},
+        (e) => { if (!cancelled) setPreviewError(errMsg(e)); },
       );
     }, 400);
     return () => {
       cancelled = true;
       clearTimeout(t);
     };
-  }, [body]);
+  }, [body, tab, previewRetry]);
 
   const canPublish = can(me, "content.publish");
   const siteHref = (itemKind: "post" | "page", itemSlug: string) => (itemKind === "post" ? `/posts/${itemSlug}` : `/${itemSlug}`);
@@ -584,7 +602,10 @@ export function ContentEditor({ me, idOrNew, query, onKind, mediaActive = true }
             <div className={"editor tab-" + tab}>
               <textarea ref={ta} value={body} onChange={(e) => setBody(e.target.value)} readOnly={saving} rows={22} spellCheck aria-label="Текст в Markdown" placeholder={"Начните писать " + noun + "…"} />
               {/* The HTML below was produced and sanitized by the server (goldmark + bluemonday). */}
-              <div className="preview body" dangerouslySetInnerHTML={{ __html: preview }} />
+              <div className="preview body">
+                {previewError ? <div role="alert">{previewError} <button type="button" onClick={() => { setPreviewError(""); setPreview(null); setPreviewRetry((n) => n + 1); }}>Повторить</button></div>
+                  : preview?.body === body ? <div dangerouslySetInnerHTML={{ __html: preview.html }} /> : <p>Загрузка предпросмотра…</p>}
+              </div>
             </div>
           </div>
         </div>

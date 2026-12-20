@@ -22,6 +22,8 @@ const COMMON_TZ = [
 export function SettingsPage({ onSiteTitle }: { onSiteTitle?: (title: string) => void }) {
   const [s, setS] = useState<SiteSettings | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const busy = useRef(false);
+  const [saving, setSaving] = useState(false);
   const saved = useRef(""); // what the server holds, as JSON
   const toast = useToast();
   useUnsavedGuard(() => s !== null && JSON.stringify(s) !== saved.current);
@@ -37,16 +39,22 @@ export function SettingsPage({ onSiteTitle }: { onSiteTitle?: (title: string) =>
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    if (!s) return;
+    if (!s || busy.current) return;
+    busy.current = true;
+    setSaving(true);
+    const sent = JSON.stringify(s);
     setMsg(null);
     try {
       const r = await api<SiteSettings>("PUT", "/content/settings", s);
       saved.current = JSON.stringify(r);
-      setS(r);
+      setS((current) => current && JSON.stringify(current) === sent ? r : current);
       onSiteTitle?.(r.site_title);
       toast({ kind: "success", text: "Сохранено" });
     } catch (e) {
       setMsg({ ok: false, text: errMsg(e) });
+    } finally {
+      busy.current = false;
+      setSaving(false);
     }
   };
 
@@ -103,7 +111,7 @@ export function SettingsPage({ onSiteTitle }: { onSiteTitle?: (title: string) =>
           </div>
         )}
         <div style={{ marginTop: 24 }}>
-          <button className="primary">Сохранить настройки</button>
+          <button className="primary" disabled={saving}>Сохранить настройки</button>
         </div>
       </form>
     </>

@@ -673,9 +673,9 @@ func (p *Plugin) buildFrontPageData(ctx context.Context, st settings, ui *tr, lo
 			   SELECT id, slug, title, lead, dek, cover_media, published_at, rubric_id,
 			          ROW_NUMBER() OVER (PARTITION BY rubric_id ORDER BY published_at DESC, id DESC) AS rn
 			   FROM content_items
-			   WHERE kind = 'post' AND status = 'published' AND rubric_id IS NOT NULL
+			   WHERE kind = 'post' AND status = 'published' AND rubric_id IS NOT NULL AND id <> ?
 			 ) WHERE rn <= 3
-			 ORDER BY rubric_id, rn`)
+			 ORDER BY rubric_id, rn`, leadID)
 		if err != nil {
 			return pageData{}, err
 		}
