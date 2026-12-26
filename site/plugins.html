@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WASM Plugins (.wpkg v1) — Oblivion CMS Wiki</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button type="button" class="menu-btn" id="menu-toggle" aria-expanded="false" aria-controls="sidebar">Menu</button>
+      <a class="brand" href="index.html"><span class="brand-dot" aria-hidden="true"></span>Oblivion Wiki</a>
+      <span class="version-badge">v0.2.0</span>
+    </div>
+    <div class="header-actions">
+      <a class="icon-btn header-github" href="https://github.com/Svetosar/Oblivion" rel="noreferrer">GitHub</a>
+      <button type="button" class="icon-btn" id="theme-toggle">Dark</button>
+    </div>
+  </header>
+  <div class="layout">
+    <nav class="sidebar" id="sidebar" aria-label="Wiki navigation">
+      <div class="nav-group">
+        <p class="nav-group-title">Core</p>
+        <ul class="nav-list">
+          <li><a href="index.html">Overview</a></li>
+          <li><a href="getting-started.html">Getting Started</a></li>
+          <li><a href="configuration.html">Configuration</a></li>
+          <li><a href="operations.html">Operations &amp; CLI</a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Internals</p>
+        <ul class="nav-list">
+          <li><a href="architecture.html">Architecture &amp; Security</a></li>
+          <li><a href="plugins.html" aria-current="page">WASM Plugins (.wpkg v1)</a></li>
+          <li><a href="contributing.html">Development</a></li>
+        </ul>
+      </div>
+    </nav>
+    <main class="main" id="main">
+      <article class="article">
+        <h1>WASM Plugins (<code>.wpkg</code> v1)</h1>
+        <p class="lead">Third-party extensions run in a pure-Go <code>wazero</code> sandbox targeting WASI Preview 1 (<code>wasip1</code>) with a minimal JSON ABI, capability allowlist, Ed25519 signing, and atomic 4-phase updates.</p>
+
+        <h2 id="tiers">Language tiers</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Tier</th><th>Languages</th><th>RAM expectation / notes</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Tier 1 (recommended)</strong></td>
+                <td>Rust (<code>wasm32-wasip1</code>), Go (TinyGo <code>-target=wasip1</code> or <code>GOOS=wasip1 GOARCH=wasm</code>)</td>
+                <td><code>&lt;= 15 MiB</code> RAM. Starter templates in <code>plugin-sdks/go/</code> and <code>plugin-sdks/rust/</code>.</td>
+              </tr>
+              <tr>
+                <td><strong>Tier 2 (heavy)</strong></td>
+                <td>Python, C#</td>
+                <td>Same ABI, higher runtime footprint. Declare <code>"resources": {"memory_mb": 64, "min_host_ram_mb": 1024}</code> in <code>manifest.json</code> so operators on 512 MB hosts receive warnings; concurrency is capped (<code>MaxInFlight = 1</code>). Templates in <code>plugin-sdks/python/</code> and <code>plugin-sdks/csharp/</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="abi">WASM ABI</h2>
+        <h3 id="guest-exports">Required guest exports</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Export</th><th>Signature</th><th>Contract</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>memory</code></td><td>Linear memory</td><td>Shared guest memory buffer read/written by the host.</td></tr>
+              <tr><td><code>oblivion_alloc</code></td><td><code>(size: i32) -&gt; i32</code></td><td>Allocates <code>size</code> bytes inside linear memory for host-to-guest input.</td></tr>
+              <tr><td><code>oblivion_handle</code></td><td><code>(kind: i32, ptr: i32, len: i32) -&gt; i64</code></td><td>Processes input JSON and returns packed <code>(out_ptr &lt;&lt; 32) | out_len</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p><code>kind</code> dispatch values: <code>1</code> = HTTP API (<code>/api/v1/ext/&lt;id&gt;/...</code>), <code>2</code> = Public HTTP, <code>3</code> = Hook Action, <code>4</code> = Hook Filter. Login usernames are stripped from the principal passed to third-party HTTP API handlers (only <code>user_id</code> and <code>roles</code> are exposed).</p>
+
+        <h3 id="host-imports">Host imports (module <code>"oblivion"</code>)</h3>
+        <p>Allowed WASM capabilities in <code>manifest.json</code>: <code>"storage.kv"</code> (alias <code>"kv"</code>), <code>"http.api"</code>, <code>"hooks"</code>.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Function</th><th>Capability</th><th>Return codes</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>host_log(level, ptr, len)</code></td><td><em>always allowed</em></td><td><code>level</code>: <code>0=info</code>, <code>1=warn</code>, <code>2=error</code></td></tr>
+              <tr><td><code>host_kv_get(k_ptr, k_len, out_ptr, out_cap)</code></td><td><code>storage.kv</code></td><td><code>&gt;= 0</code> bytes written, <code>-1</code> not found, <code>-2</code> denied, <code>-4</code> buffer too small</td></tr>
+              <tr><td><code>host_kv_set(k_ptr, k_len, v_ptr, v_len)</code></td><td><code>storage.kv</code></td><td><code>0</code> ok, <code>-2</code> denied, <code>-3</code> quota exceeded</td></tr>
+              <tr><td><code>host_kv_del(k_ptr, k_len)</code></td><td><code>storage.kv</code></td><td><code>0</code> ok, <code>-2</code> denied</td></tr>
+              <tr><td><code>host_emit_action(h_ptr, h_len, p_ptr, p_len)</code></td><td><code>hooks</code></td><td>Hook name must start with <code>"&lt;plugin_id&gt;."</code>; payload must be valid JSON.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Admin-configured plugin settings defined by <code>settings_schema</code> are persisted in KV under the key <code>"__settings"</code> as JSON.</p>
+
+        <h2 id="packaging">Packaging, signing &amp; catalogs</h2>
+        <pre><code>oblivion plugin keygen -o author.key
+oblivion plugin pack --manifest manifest.json --wasm plugin.wasm --key author.key -o plugin.wpkg
+oblivion plugin verify plugin.wpkg
+oblivion plugin inspect plugin.wpkg</code></pre>
+        <ul>
+          <li><strong>Remote fetches:</strong> HTTPS only. Custom <code>Dialer.Control</code> blocks loopback, RFC 1918, link-local, IPv6 unique-local, and IPv4-mapped loopback addresses (SSRF protection).</li>
+          <li><strong>Signed catalogs:</strong> Verified with Ed25519, TOFU-pinned by public key in <code>plugin_catalogs</code>, protected against serial rollback, and checked for <code>expires_at</code>.</li>
+          <li><strong>Zero-Trust default:</strong> <code>OBLIVION_PLUGIN_INSTALL_FROM_ADMIN=false</code> keeps install/remove/catalog endpoints disabled in the web UI; enable explicitly or manage exclusively via <code>/oblivion plugin ...</code>.</li>
+        </ul>
+
+        <h2 id="atomic-updates">Atomic updates &amp; crash recovery</h2>
+        <p><code>Manager.CommitPlan</code> (<code>internal/plugins/installer.go</code>) installs single- or multi-package dependency plans atomically in four phases:</p>
+        <ol>
+          <li><strong>Validate, compile &amp; durably stage.</strong> For every node in the plan: verify SHA-256 and Ed25519 signature, compile the WASM sandbox in <code>wazero</code>, and write <code>&lt;dataDir&gt;/plugins/&lt;id&gt;/v-&lt;sha16&gt;/plugin.wpkg</code> with file and parent-directory <code>fsync</code>. If any node fails, all compiled sandboxes are closed and new <code>v-*</code> directories are deleted — existing DB rows, files, and active instances are untouched.</li>
+          <li><strong>Single SQLite transaction.</strong> Upsert all <code>plugins</code> and <code>installed_plugins</code> rows (updating <code>wpkg_path</code> to the new versioned directories) in one <code>tx.Commit()</code>. On failure, roll back and remove the newly staged directories.</li>
+          <li><strong>In-memory activation.</strong> Swap the precompiled sandboxes, HTTP handlers, and hook bindings into the manager.</li>
+          <li><strong>Cleanup.</strong> Best-effort removal of superseded <code>v-*</code> directories (never deleting the plugin root directory itself).</li>
+        </ol>
+        <p>On server startup, <code>reconcileWASMDirs</code> (<code>internal/plugins/recovery.go</code>) queries all active <code>wpkg_path</code> entries in <code>installed_plugins</code>, deletes any unreferenced orphan <code>v-*</code> directories (from a crash before DB commit or before Phase 4 cleanup), and removes legacy <code>.new</code>/<code>.old</code> directories. Any package whose on-disk file fails SHA-256, signature, or dependency checks at boot is isolated into <code>wasmErrors</code> without aborting server startup.</p>
+
+        <div class="page-nav">
+          <a href="architecture.html">← Architecture &amp; Security</a>
+          <a href="contributing.html">Development →</a>
+        </div>
+        <footer class="site-footer">Oblivion CMS · AGPL-3.0-or-later</footer>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

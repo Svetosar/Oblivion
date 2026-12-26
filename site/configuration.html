@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Configuration — Oblivion CMS Wiki</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button type="button" class="menu-btn" id="menu-toggle" aria-expanded="false" aria-controls="sidebar">Menu</button>
+      <a class="brand" href="index.html"><span class="brand-dot" aria-hidden="true"></span>Oblivion Wiki</a>
+      <span class="version-badge">v0.2.0</span>
+    </div>
+    <div class="header-actions">
+      <a class="icon-btn header-github" href="https://github.com/Svetosar/Oblivion" rel="noreferrer">GitHub</a>
+      <button type="button" class="icon-btn" id="theme-toggle">Dark</button>
+    </div>
+  </header>
+  <div class="layout">
+    <nav class="sidebar" id="sidebar" aria-label="Wiki navigation">
+      <div class="nav-group">
+        <p class="nav-group-title">Core</p>
+        <ul class="nav-list">
+          <li><a href="index.html">Overview</a></li>
+          <li><a href="getting-started.html">Getting Started</a></li>
+          <li><a href="configuration.html" aria-current="page">Configuration</a></li>
+          <li><a href="operations.html">Operations &amp; CLI</a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Internals</p>
+        <ul class="nav-list">
+          <li><a href="architecture.html">Architecture &amp; Security</a></li>
+          <li><a href="plugins.html">WASM Plugins (.wpkg v1)</a></li>
+          <li><a href="contributing.html">Development</a></li>
+        </ul>
+      </div>
+    </nav>
+    <main class="main" id="main">
+      <article class="article">
+        <h1>Configuration</h1>
+        <p class="lead"><code>internal/config/config.go</code> reads configuration exclusively from environment variables. There are no config files and no remote sources.</p>
+
+        <h2 id="env-vars">Environment variables</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Variable</th><th>Default</th><th>Valid values / notes</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>OBLIVION_LISTEN</code></td>
+                <td><code>127.0.0.1:8080</code> (<code>0.0.0.0:8080</code> in image)</td>
+                <td>TCP listen address passed to <code>net/http</code>.</td>
+              </tr>
+              <tr>
+                <td><code>OBLIVION_DATA_DIR</code></td>
+                <td><code>./data</code> (<code>/data</code> in image)</td>
+                <td>Persistent directory holding <code>oblivion.db</code> (plus <code>-wal</code>/<code>-shm</code>), <code>.backup.lock</code>, and <code>plugins/</code>.</td>
+              </tr>
+              <tr>
+                <td><code>OBLIVION_SECURE_COOKIE</code></td>
+                <td><code>true</code></td>
+                <td>Parsed with <code>strconv.ParseBool</code>. Set <code>false</code> only for plain-HTTP development.</td>
+              </tr>
+              <tr>
+                <td><code>OBLIVION_TRUSTED_PROXIES</code></td>
+                <td><em>empty</em></td>
+                <td>Comma-separated IPs or CIDRs whose <code>X-Forwarded-For</code> is trusted. Invalid entries abort startup.</td>
+              </tr>
+              <tr>
+                <td><code>OBLIVION_LOG_LEVEL</code></td>
+                <td><code>info</code></td>
+                <td>One of <code>debug</code>, <code>info</code>, <code>warn</code>, <code>error</code>. Anything else aborts startup.</td>
+              </tr>
+              <tr>
+                <td><code>OBLIVION_LOG_JSON</code></td>
+                <td><code>false</code> (<code>true</code> in image)</td>
+                <td>Boolean. Emits structured JSON log lines to <code>stderr</code>.</td>
+              </tr>
+              <tr>
+                <td><code>OBLIVION_PLUGIN_INSTALL_FROM_ADMIN</code></td>
+                <td><code>false</code></td>
+                <td>Zero-Trust default keeps <code>.wpkg</code> install/remove/catalogs CLI-only. Set <code>true</code> to enable admin UI management.</td>
+              </tr>
+              <tr>
+                <td><code>OBLIVION_MAX_PLUGIN_MB</code></td>
+                <td><code>32</code></td>
+                <td>Integer <code>1..128</code>. Maximum <code>.wpkg</code> payload size in MiB.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Hardcoded runtime defaults in <code>config.Load()</code>: <code>MaxBodyBytes = 1 &lt;&lt; 20</code> (1 MiB; media upload routes declare a higher limit via manifest), <code>ShutdownWait = 15s</code>.</p>
+
+        <h2 id="trusted-proxies">Trusted proxies</h2>
+        <p>Without <code>OBLIVION_TRUSTED_PROXIES</code>, every visitor behind a reverse proxy appears to originate from the proxy peer address. The sign-in rate limiter then collapses all clients into a single network bucket, letting one abusive client throttle legitimate editors.</p>
+        <p>When the server receives <code>X-Forwarded-For</code> from a peer not matched by <code>TrustedProxies</code>, it logs a warning containing the peer's <code>client</code> IP. Set <code>OBLIVION_TRUSTED_PROXIES</code> to that exact IP or CIDR and recreate the container. Note: the exact peer IP presented by a host-local reverse proxy to rootless Podman depends on the network backend (e.g. pasta/slirp4netns); verify it from the warning line rather than guessing.</p>
+
+        <h2 id="memory-profile">512 MB host profile</h2>
+        <p>The default Compose file caps memory at <code>512m</code> for a 1 GB VPS. On a 512 MB host, leave headroom for the kernel and container runtime:</p>
+        <pre><code>--memory=384m --cpus=1 -e GOMEMLIMIT=200MiB</code></pre>
+        <p>Setting <code>GOMEMLIMIT</code> below the cgroup limit lets the Go runtime run GC aggressively before hitting the Linux OOM killer.</p>
+
+        <h2 id="logging-fail2ban">Logging &amp; fail2ban</h2>
+        <p>Successful <code>/healthz</code> access logs are silenced. Normal HTTP logs do not record client IP addresses. The only log line containing a visitor IP is a network-level sign-in throttle block:</p>
+        <pre><code>level=WARN msg="sign-in blocked" plugin=auth kind=network client=203.0.113.9 retry_after=2m0s</code></pre>
+        <p>Single-username blocks emit <code>kind=username</code> with neither client IP nor login name.</p>
+        <p>Example fail2ban filter (<code>/etc/fail2ban/filter.d/oblivion.conf</code>) for JSON logs (the image default):</p>
+        <pre><code>[Definition]
+failregex = "msg":"sign-in blocked".*"kind":"network".*"client":"&lt;HOST&gt;"</code></pre>
+        <div class="callout warn">
+          <strong>Verify before enforcing</strong>
+          Test the regex against actual container log lines with <code>fail2ban-regex</code> before enabling the jail. The built-in throttle already slows guessing; fail2ban is an optional extra layer.
+        </div>
+
+        <div class="page-nav">
+          <a href="getting-started.html">← Getting Started</a>
+          <a href="operations.html">Operations &amp; CLI →</a>
+        </div>
+        <footer class="site-footer">Oblivion CMS · AGPL-3.0-or-later</footer>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

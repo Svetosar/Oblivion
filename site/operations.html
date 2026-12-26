@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Operations &amp; CLI — Oblivion CMS Wiki</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button type="button" class="menu-btn" id="menu-toggle" aria-expanded="false" aria-controls="sidebar">Menu</button>
+      <a class="brand" href="index.html"><span class="brand-dot" aria-hidden="true"></span>Oblivion Wiki</a>
+      <span class="version-badge">v0.2.0</span>
+    </div>
+    <div class="header-actions">
+      <a class="icon-btn header-github" href="https://github.com/Svetosar/Oblivion" rel="noreferrer">GitHub</a>
+      <button type="button" class="icon-btn" id="theme-toggle">Dark</button>
+    </div>
+  </header>
+  <div class="layout">
+    <nav class="sidebar" id="sidebar" aria-label="Wiki navigation">
+      <div class="nav-group">
+        <p class="nav-group-title">Core</p>
+        <ul class="nav-list">
+          <li><a href="index.html">Overview</a></li>
+          <li><a href="getting-started.html">Getting Started</a></li>
+          <li><a href="configuration.html">Configuration</a></li>
+          <li><a href="operations.html" aria-current="page">Operations &amp; CLI</a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Internals</p>
+        <ul class="nav-list">
+          <li><a href="architecture.html">Architecture &amp; Security</a></li>
+          <li><a href="plugins.html">WASM Plugins (.wpkg v1)</a></li>
+          <li><a href="contributing.html">Development</a></li>
+        </ul>
+      </div>
+    </nav>
+    <main class="main" id="main">
+      <article class="article">
+        <h1>Operations &amp; CLI</h1>
+        <p class="lead">Break-glass operator CLI compiled directly into the <code>/oblivion</code> binary. Commands operate directly against the SQLite WAL database under <code>OBLIVION_DATA_DIR</code>.</p>
+
+        <h2 id="cli-reference">Command reference</h2>
+        <p>Prefix commands with <code>docker compose exec oblivion</code> (or <code>podman compose exec oblivion</code>). Use <code>-T</code> when piping stdin/stdout for backups or restores.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Command</th><th>Behavior</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>/oblivion help</code></td><td>Prints usage overview.</td></tr>
+              <tr><td><code>/oblivion healthcheck</code></td><td>Container health probe against local HTTP <code>/healthz</code>.</td></tr>
+              <tr><td><code>/oblivion doctor [--show-admin-path]</code></td><td>Runs <code>PRAGMA quick_check</code>, reports active admin count, plugin state, and optionally prints the secret admin URL.</td></tr>
+              <tr><td><code>/oblivion user list</code></td><td>Lists all accounts with roles and disabled flags.</td></tr>
+              <tr><td><code>/oblivion user create LOGIN ROLE [--generate]</code></td><td>Creates <code>admin</code>, <code>editor</code>, or <code>author</code>. Password via hidden TTY prompt, stdin pipe, or <code>--generate</code>.</td></tr>
+              <tr><td><code>/oblivion user reset-password LOGIN [--generate]</code></td><td>Replaces password hash and revokes all active sessions for <code>LOGIN</code>.</td></tr>
+              <tr><td><code>/oblivion user revoke-sessions LOGIN | --all</code></td><td>Invalidates sessions without changing passwords.</td></tr>
+              <tr><td><code>/oblivion user disable LOGIN | enable LOGIN</code></td><td>Toggles account state; refuses to disable the last active admin.</td></tr>
+              <tr><td><code>/oblivion plugin list | enable ID | disable ID</code></td><td>Lists or toggles plugins. Built-ins take effect on restart; WASM plugins toggle live.</td></tr>
+              <tr><td><code>/oblivion plugin keygen | pack | verify | inspect</code></td><td>Ed25519 key generation, <code>.wpkg</code> v1 packaging, verification, and manifest inspection.</td></tr>
+              <tr><td><code>/oblivion plugin install | update | remove | catalog</code></td><td>Decentralized <code>.wpkg</code> installation, updates, removal, and signed catalog subscriptions.</td></tr>
+              <tr><td><code>/oblivion admin-path [--rotate]</code></td><td>Prints or rotates the secret admin URL prefix (<code>--rotate</code> takes effect after restart).</td></tr>
+              <tr><td><code>/oblivion backup &lt;file.tar.gz | -&gt;</code></td><td>Coordinated live SQLite snapshot + plugin files archive. Refuses writing binary data to a TTY.</td></tr>
+              <tr><td><code>/oblivion restore &lt;file.tar.gz | -&gt;</code></td><td>Validates and extracts an archive into an <strong>empty</strong> <code>OBLIVION_DATA_DIR</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="confirmation-guards">Destructive command guards</h3>
+        <p>Destructive operations prompt for explicit confirmation on a TTY (<code>yes</code>, <code>LOGIN</code>, or <code>ALL</code>) and refuse to execute non-interactively unless <code>--yes</code> is passed. After a password reset, the account's sign-in throttle may delay the next attempt for up to two minutes.</p>
+
+        <h2 id="backup">Coordinated live backup &amp; restore</h2>
+        <p><code>backup.Write()</code> (<code>internal/backup/backup.go</code>) executes safely while the server is running:</p>
+        <ol>
+          <li>Acquires a shared advisory file lock (<code>syscall.Flock</code> <code>LOCK_SH</code> via <code>internal/filelock</code>) on <code>&lt;dataDir&gt;/.backup.lock</code>.</li>
+          <li>Runs <code>VACUUM INTO</code> against a read-only SQLite connection into a private temp directory inside <code>dataDir</code> (the container image has no <code>/tmp</code>).</li>
+          <li>Streams <code>oblivion.db</code> and walks <code>&lt;dataDir&gt;/plugins</code> into a gzipped tar archive (file mode <code>0600</code>, dir mode <code>0700</code>). Transient directories (<code>.staging</code>, <code>*.new</code>, <code>*.old</code>) are skipped. Symlinks and non-regular files cause the backup to abort.</li>
+          <li>Releases the shared lock on return and deletes the temp snapshot directory.</li>
+        </ol>
+        <p>Why deletions cannot race with the archive: <code>plugins/media</code> deletes the SQLite row <em>first</em> and then calls <code>fileStore.Remove()</code>. <code>internal/plugins/files.go</code> acquires an exclusive <code>LOCK_EX</code> on the same <code>.backup.lock</code> before calling <code>os.Root.Remove</code>. Any file referenced in the SQLite snapshot is therefore pinned on disk until <code>WalkDir</code> finishes archiving it.</p>
+
+        <pre><code># Backup to host (mode 0600 recommended: archive contains password hashes):
+umask 077
+docker compose exec -T oblivion /oblivion backup - &gt; backup-$(date +%F).tar.gz
+
+# Restore into an empty /data volume:
+docker compose exec -T oblivion /oblivion restore - &lt; backup-2026-12-26.tar.gz</code></pre>
+
+        <h3 id="restore-checks">Restore validation</h3>
+        <ul>
+          <li>Refuses non-empty target directories.</li>
+          <li>Rejects path traversal (<code>..</code>), absolute paths, unknown top-level entries, symlinks, hard links, and device nodes.</li>
+          <li>Requires exactly one database entry and rejects trailing oversized gzip payloads.</li>
+          <li>Verifies gzip CRC-32 to EOF and runs <code>PRAGMA integrity_check</code> read-only before finalizing extraction.</li>
+        </ul>
+
+        <h2 id="upgrades">Upgrades</h2>
+        <pre><code># 1. Take and verify a backup first
+umask 077
+docker compose exec -T oblivion /oblivion backup - &gt; pre-upgrade.tar.gz
+
+# 2. Pull and recreate container
+docker compose pull &amp;&amp; docker compose up -d
+
+# 3. Verify DB integrity and admin count
+docker compose exec oblivion /oblivion doctor</code></pre>
+        <p>Kernel and plugin SQLite migrations run automatically on startup, each wrapped in its own transaction and recorded in <code>schema_migrations</code> or <code>plugin_&lt;id&gt;_migrations</code>.</p>
+
+        <h2 id="troubleshooting">Troubleshooting</h2>
+        <ul>
+          <li><strong>Cannot sign in after restart over HTTP:</strong> confirm <code>OBLIVION_SECURE_COOKIE</code> is not <code>true</code> on plain HTTP, or put HTTPS in front.</li>
+          <li><strong><code>/admin/</code> returns 404:</strong> expected behavior. Run <code>/oblivion admin-path</code> to get the active prefix.</li>
+          <li><strong>Media upload fails with 413:</strong> check reverse proxy <code>client_max_body_size</code> (Nginx defaults to <code>1m</code>; set <code>12m</code>).</li>
+          <li><strong>Site refuses to start:</strong> verify <code>auth</code> plugin is enabled (<code>/oblivion plugin list</code>) — the kernel fails closed if no active plugin provides <code>sdk.ServiceIdentity</code>.</li>
+        </ul>
+
+        <div class="page-nav">
+          <a href="configuration.html">← Configuration</a>
+          <a href="architecture.html">Architecture &amp; Security →</a>
+        </div>
+        <footer class="site-footer">Oblivion CMS · AGPL-3.0-or-later</footer>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

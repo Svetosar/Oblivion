@@ -7,7 +7,7 @@ A small newspaper and editorial CMS. Go backend, React admin panel, everything i
 One static binary, SQLite, no CGO. It runs on 1 CPU and 1 GB of RAM.
 License: AGPL-3.0-or-later. Version: `v0.2.0` (`sdk/` v1 + `.wpkg` v1 WASM plugin runtime).
 
-The public site and admin panel are in Russian.
+The public site and admin panel are in Russian. Technical documentation (English) is published in [`site/`](site/) and on [GitHub Pages](https://svetosar.github.io/Oblivion/).
 
 ## Install with Docker / Podman Compose (recommended)
 

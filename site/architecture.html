@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Architecture &amp; Security — Oblivion CMS Wiki</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button type="button" class="menu-btn" id="menu-toggle" aria-expanded="false" aria-controls="sidebar">Menu</button>
+      <a class="brand" href="index.html"><span class="brand-dot" aria-hidden="true"></span>Oblivion Wiki</a>
+      <span class="version-badge">v0.2.0</span>
+    </div>
+    <div class="header-actions">
+      <a class="icon-btn header-github" href="https://github.com/Svetosar/Oblivion" rel="noreferrer">GitHub</a>
+      <button type="button" class="icon-btn" id="theme-toggle">Dark</button>
+    </div>
+  </header>
+  <div class="layout">
+    <nav class="sidebar" id="sidebar" aria-label="Wiki navigation">
+      <div class="nav-group">
+        <p class="nav-group-title">Core</p>
+        <ul class="nav-list">
+          <li><a href="index.html">Overview</a></li>
+          <li><a href="getting-started.html">Getting Started</a></li>
+          <li><a href="configuration.html">Configuration</a></li>
+          <li><a href="operations.html">Operations &amp; CLI</a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Internals</p>
+        <ul class="nav-list">
+          <li><a href="architecture.html" aria-current="page">Architecture &amp; Security</a></li>
+          <li><a href="plugins.html">WASM Plugins (.wpkg v1)</a></li>
+          <li><a href="contributing.html">Development</a></li>
+        </ul>
+      </div>
+    </nav>
+    <main class="main" id="main">
+      <article class="article">
+        <h1>Architecture &amp; Security</h1>
+        <p class="lead">Kernel package boundaries, SQLite pragmas, request authentication pipeline, content sanitization, media hardening, and caching mechanics.</p>
+
+        <h2 id="boundaries">Package boundaries</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Path</th><th>Role</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>sdk/</code></td><td>Public plugin API v1. The <strong>only</strong> kernel package official plugins may import (enforced by <code>plugins/boundary_test.go</code>).</td></tr>
+              <tr><td><code>internal/brand</code></td><td>Centralized product branding constants so generic cookie names and HTTP headers stay brand-neutral.</td></tr>
+              <tr><td><code>internal/config</code></td><td>Immutable runtime configuration parsed from <code>OBLIVION_*</code> env vars.</td></tr>
+              <tr><td><code>internal/db</code></td><td>Pure-Go SQLite opener (<code>modernc.org/sqlite</code>), migration runner, <code>VACUUM INTO</code> snapshot, and integrity checker.</td></tr>
+              <tr><td><code>internal/filelock</code></td><td>Advisory <code>syscall.Flock</code> wrapper coordinating live backups and file deletions.</td></tr>
+              <tr><td><code>internal/httpx</code></td><td>Client IP extraction (respecting <code>TrustedProxies</code>), security headers, compression guards.</td></tr>
+              <tr><td><code>internal/plugins</code></td><td>Plugin manager, hook bus, <code>os.Root</code> file confinement, <code>.wpkg</code> installer, 4-phase atomic updater, boot reconciler.</td></tr>
+              <tr><td><code>internal/wasmplug</code></td><td><code>wazero</code> WASI Preview 1 sandbox, capability gating, memory/concurrency limits.</td></tr>
+              <tr><td><code>internal/wpkg</code></td><td><code>.wpkg</code> v1 package container, Ed25519 signing, and signed catalog verification.</td></tr>
+              <tr><td><code>internal/admin</code></td><td>Embedded React/TypeScript SPA (<code>internal/admin/dist</code>) served under the secret prefix.</td></tr>
+              <tr><td><code>plugins/{auth,content,media}</code></td><td>Official built-in plugins. <code>auth</code> provides <code>sdk.ServiceIdentity</code> and is essential (kernel refuses to boot without it).</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="sqlite">SQLite configuration</h2>
+        <p><code>internal/db/db.go</code> opens SQLite with <code>CGO_ENABLED=0</code> using <code>modernc.org/sqlite</code> and applies these pragmas on every connection:</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Pragma / Pool setting</th><th>Value</th><th>Reason</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>journal_mode</code></td><td><code>WAL</code></td><td>Concurrent readers do not block the single writer; allows live <code>VACUUM INTO</code> snapshots.</td></tr>
+              <tr><td><code>busy_timeout</code></td><td><code>5000</code></td><td>Wait up to 5 s on write contention instead of failing immediately with <code>SQLITE_BUSY</code>.</td></tr>
+              <tr><td><code>foreign_keys</code></td><td><code>1</code></td><td>Enforce referential integrity (e.g. <code>ON DELETE SET NULL</code> for rubrics).</td></tr>
+              <tr><td><code>synchronous</code></td><td><code>NORMAL</code></td><td>Safe durability/throughput balance for WAL mode.</td></tr>
+              <tr><td><code>trusted_schema</code></td><td><code>0</code></td><td>Prevents unsafe SQL features inside untrusted schemas/triggers.</td></tr>
+              <tr><td><code>MaxOpenConns</code> / <code>MaxIdleConns</code></td><td><code>4</code> / <code>4</code></td><td>Bounded connection pool sized for 1 CPU / 1 GB target; SQLite serializes writers anyway.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Database files are forced to mode <code>0600</code> inside a <code>0700</code> data directory. Migrations run per plugin inside dedicated transactions and are recorded in <code>schema_migrations</code> (kernel) or <code>plugin_&lt;id&gt;_migrations</code>.</p>
+
+        <h2 id="security">Security controls</h2>
+        <ul>
+          <li><strong>Fail-closed identity.</strong> <code>Manager.IdentityMiddleware</code> resolves the principal via <code>sdk.ServiceIdentity</code>. <code>sdk.ErrForbidden</code> returns HTTP <code>403</code>; any other error returns HTTP <code>500</code> and logs the failure. Requests never silently fall back to anonymous.</li>
+          <li><strong>Session cookies &amp; CSRF.</strong> Tokens are stored hashed in SQLite and compared in constant time. With <code>OBLIVION_SECURE_COOKIE=true</code>, cookies use the <code>__Host-</code> prefix, <code>HttpOnly</code>, <code>Secure</code>, and <code>SameSite=Strict</code>. State-changing requests enforce CSRF header + <code>Origin</code> / <code>Sec-Fetch-Site</code> checks.</li>
+          <li><strong>Rate-limited password checks.</strong> Both login and password-change endpoints reserve a slot in the throttle limiter (<code>attempt</code>) <em>before</em> executing Argon2id hashing so concurrent brute-force requests cannot exhaust CPU/RAM.</li>
+          <li><strong>HTML sanitization.</strong> Rendered Markdown is sanitized with <code>bluemonday</code> at save time. Because <code>content.html</code> hook filters may run third-party code, filter output is treated as untrusted and sanitized a second time.</li>
+          <li><strong>BREACH mitigation.</strong> Responses carrying <code>Cache-Control: no-store</code> (including all JSON API responses emitted by <code>sdk.WriteJSON</code>) are never gzip-compressed.</li>
+          <li><strong>Upload hardening (<code>plugins/media</code>).</strong> File format is detected by magic bytes (never trusting extensions or <code>Content-Type</code>). EXIF/location metadata is stripped, total pixels are capped at 24 MP, and responsive <code>480</code>/<code>960</code>/<code>1600</code> variants are generated under a concurrency semaphore.</li>
+          <li><strong>File confinement.</strong> Plugin file access (<code>internal/plugins/files.go</code>) uses Go's <code>os.Root</code> anchored at <code>&lt;dataDir&gt;/plugins/&lt;id&gt;/</code>, blocking <code>..</code> traversal, separators, dotfiles, and symlink escapes at the OS level.</li>
+          <li><strong>Unicode bylines &amp; homoglyph folding.</strong> Public author nicknames accept 2–32 Unicode characters (letters, ASCII digits, space, <code>.</code>, <code>_</code>, <code>-</code>). <code>plugins/auth/nick.go</code> folds digit look-alikes (<code>0/o</code>, <code>1/i/l</code>, <code>3/e</code>, <code>4/a</code>, <code>5/s</code>, <code>7/t</code>, <code>8/b</code>), ligatures (<code>rn/m</code>, <code>vv/w</code>), and Cyrillic homoglyphs (<code>а,в,е,ё,к,м,н,о,р,с,т,у,х,і,ї</code>) before comparing against account logins. If <code>NameTaken</code> fails (auth unavailable), saves fail closed with HTTP <code>503</code> and public pages hide the byline without caching the error state.</li>
+        </ul>
+
+        <h2 id="caching">Caching &amp; query performance</h2>
+        <p>Every content or settings mutation increments <code>Plugin.version</code> (<code>atomic.Int64</code>) <em>before</em> writing the HTTP response, invalidating all cached front-page, sitemap, RSS feed, and post HTML entries atomically.</p>
+        <ul>
+          <li><strong>Singleflight <code>docCache</code> (<code>plugins/content/seo.go</code>).</strong> Concurrent cold-cache requests for the same <code>(version, key)</code> share a single in-flight build channel instead of stampeding SQLite. If <code>Plugin.version</code> advances mid-build, newer callers start a distinct flight for the new version and the stale build is discarded without overwriting the cache.</li>
+          <li><strong>Indexed per-rubric front page.</strong> Instead of <code>ROW_NUMBER() OVER (PARTITION BY rubric_id ...)</code> scanning the full archive, <code>buildFrontPageData</code> queries top 3 published posts per rubric using <code>content_items_rubric</code> (<code>WHERE rubric_id = ? AND kind = 'post' AND status = 'published' AND id &lt;&gt; ? ORDER BY published_at DESC, id DESC LIMIT 3</code>), excluding the active lead story ID so it never duplicates on mobile.</li>
+          <li><strong>Full-archive search.</strong> <code>plugins/content/migrations/0006_search.sql</code> adds <code>title_search</code>, populated via <code>strings.ToLower</code> on write and backfilled in transactional batches of 100 on startup. Filtering uses <code>instr(title_search, ?) &gt; 0</code> in SQLite <em>before</em> <code>LIMIT/OFFSET</code>, handling Cyrillic case folding across arbitrarily old posts (4.98 ms/op on 10,000 rows).</li>
+        </ul>
+
+        <h2 id="concurrency">Optimistic locking</h2>
+        <p>Every <code>content_items</code> row carries a monotonic integer <code>version</code> (<code>migrations/0003_version.sql</code>). Updates execute <code>WHERE id=? AND version=?</code>; concurrent edits return HTTP <code>412 Precondition Failed</code>. The admin editor fetches the current server record, renders a per-field diff, lets the user copy their local text, and pins any confirmed overwrite to the <em>viewed</em> server version so a third intervening edit re-triggers conflict detection.</p>
+
+        <div class="page-nav">
+          <a href="operations.html">← Operations &amp; CLI</a>
+          <a href="plugins.html">WASM Plugins (.wpkg v1) →</a>
+        </div>
+        <footer class="site-footer">Oblivion CMS · AGPL-3.0-or-later</footer>
+      </article>
+    </main>
+  </div>
+</body>
+</html>
