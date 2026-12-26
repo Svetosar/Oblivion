@@ -30,24 +30,23 @@ License: AGPL-3.0-or-later (SPDX header in every Go file).
 - `make check` — `go vet ./...` + `go test -race ./...` (required before every commit)
 - `go test -race -run <Name> ./plugins/<id>/` — single test
 - `make admin` — build the SPA (needs Node; wipes `internal/admin/dist`, runs `npm ci && npm run build`)
-- `make build` — static binaries `bin/oblivion` & `bin/oblivionctl`; embeds whatever is in `internal/admin/dist`
+- `make build` — static binary `bin/oblivion`, including the operator CLI; embeds whatever is in `internal/admin/dist`
 - `make run` — admin + build + run with `OBLIVION_SECURE_COOKIE=false`
 - `make image` — Podman image (`--format docker` keeps `HEALTHCHECK`)
 - `cd admin && npm run typecheck` — TypeScript check (there are no admin unit tests or linter yet)
 - Environment variables: `docs/GUIDE.ru.md` section 9 (do not edit or mention `docs/GUIDE.ru.md` unless asked).
 
 ## Architecture
-- `sdk/` — public plugin API (v0, unstable in beta). The ONLY kernel package official plugins may import (enforced by `plugins/boundary_test.go`).
+- `sdk/` — public plugin API v1. The ONLY kernel package official plugins may import (enforced by `plugins/boundary_test.go`).
 - `internal/{brand,config,db,httpx,plugins,server,admin}` — kernel: HTTP, SQLite + migrations, plugin manager, hook bus; `admin` serves the embedded SPA. Kernel stays tiny.
 - `admin/` — React + TypeScript + Vite sources of the admin SPA.
 - `plugins/<id>/` — official native plugins (`auth`, `content`, `media`…). `auth` provides `sdk.ServiceIdentity` and is *essential*: kernel refuses to start without it (fail closed).
-- `cmd/oblivion`, `cmd/oblivionctl` — server & operator CLI binaries. `deploy/Containerfile` — `FROM scratch` image.
-- Plugin enable/disable takes effect after restart.
+- `cmd/oblivion` — server and operator CLI. `deploy/Containerfile` — `FROM scratch` image.
+- Built-in plugin enable/disable takes effect after restart; WASM plugins toggle live.
 
 ## Beta Scope (MVP)
 - Done: `auth` (incl. `default_byline`), `content` (newspaper theme «Ракушки», rubrics, RSS/SEO, caches, list filters), `media` (24 MP limit, 480/960/1600 variants + `srcset`), React admin (newspaper editor, Rubrics, Toast, AlertDialog).
-- Remaining: Alpine-sourced `FROM scratch` container (`deploy/Containerfile`), M0 plugin manager + B4 dynamic menu + `README.md`.
-- Cut to post-beta: TOTP, passkeys, WASM, audit, theme system, WYSIWYG editor, Stage 6 extras (`A2`, `A4`, `M2`, `O1`, `M1`).
+- The repository includes a plugin manager, WASM runtime, container image and README. See the code and release documentation for current scope.
 
 ## Security Conventions
 - Fail closed; never silently anonymous on identity errors. Constant-time compares for secrets. Store only hashes of tokens.
