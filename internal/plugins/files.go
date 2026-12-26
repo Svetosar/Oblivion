@@ -3,6 +3,7 @@
 package plugins
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"oblivion/internal/filelock"
 	"oblivion/sdk"
 )
 
@@ -18,7 +20,10 @@ const MaxPluginBody = 64 << 20
 
 // fileStore confines a plugin to <dataDir>/plugins/<id>/ using os.Root, which
 // refuses symlink and ".." escapes at the OS level.
-type fileStore struct{ root *os.Root }
+type fileStore struct {
+	root     *os.Root
+	lockPath string
+}
 
 func openFiles(dataDir, id string) (sdk.Files, error) {
 	if dataDir == "" {
@@ -32,7 +37,7 @@ func openFiles(dataDir, id string) (sdk.Files, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &fileStore{root: root}, nil
+	return &fileStore{root: root, lockPath: filepath.Join(dataDir, ".backup.lock")}, nil
 }
 
 func checkName(name string) error {
@@ -59,6 +64,13 @@ func (s *fileStore) Open(name string) (sdk.File, error) {
 func (s *fileStore) Remove(name string) error {
 	if err := checkName(name); err != nil {
 		return err
+	}
+	if s.lockPath != "" {
+		unlock, err := filelock.Lock(context.Background(), s.lockPath)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 	}
 	return s.root.Remove(name)
 }

@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"oblivion/internal/db"
+	"oblivion/internal/filelock"
 )
 
 // ToFile writes a backup into a new private file. It never overwrites an
@@ -45,12 +46,17 @@ func ToFile(ctx context.Context, path, dataDir, dbPath string) (err error) {
 
 // Write streams a backup to w. The server may keep running meanwhile.
 //
-// The database is captured first and the files after it, so an upload that
-// happens during the backup leaves at most an unused file in the archive. Only a
-// file deleted during the backup can leave a database row without its file.
+// A shared advisory lock coordinates with plugin file deletions so a file
+// referenced in the database snapshot cannot be unlinked before it is archived.
 //
 // On error the output is left unterminated, so unpacking it fails too.
 func Write(ctx context.Context, w io.Writer, dataDir, dbPath string) error {
+	unlock, err := filelock.RLock(ctx, filepath.Join(dataDir, ".backup.lock"))
+	if err != nil {
+		return fmt.Errorf("backup lock: %w", err)
+	}
+	defer unlock()
+
 	// Inside the data directory: the container image has no /tmp.
 	tmp, err := os.MkdirTemp(dataDir, ".backup-*")
 	if err != nil {

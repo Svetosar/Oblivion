@@ -8,15 +8,18 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"oblivion/internal/db"
+	"oblivion/internal/filelock"
 )
 
 // liveData builds a data directory the way a running server has it: the database
@@ -129,7 +132,7 @@ func assertNoLeftovers(t *testing.T, dataDir string) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if e.Name() != "plugins" && !slices.Contains([]string{"site.db", "site.db-wal", "site.db-shm"}, e.Name()) {
+		if e.Name() != "plugins" && !slices.Contains([]string{"site.db", "site.db-wal", "site.db-shm", ".backup.lock"}, e.Name()) {
 			t.Errorf("left behind in the data directory: %s", e.Name())
 		}
 	}
@@ -450,5 +453,89 @@ func TestBackupSkipsTransientPluginDirs(t *testing.T) {
 		if slices.Contains(names, bad) {
 			t.Fatalf("transient file %s leaked into backup: %v", bad, names)
 		}
+	}
+}
+
+func TestWriteCoordinatedWithConcurrentDeletions(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "site.db")
+	d, err := db.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	if _, err := d.Exec(`CREATE TABLE media_items (id INTEGER PRIMARY KEY, stored_name TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	mediaDir := filepath.Join(dataDir, "plugins", "media")
+	if err := os.MkdirAll(mediaDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const nFiles = 60
+	for i := 1; i <= nFiles; i++ {
+		name := fmt.Sprintf("img-%03d.jpg", i)
+		if _, err := d.Exec(`INSERT INTO media_items(id, stored_name) VALUES (?, ?)`, i, name); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(mediaDir, name), []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	lockPath := filepath.Join(dataDir, ".backup.lock")
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 1; i <= nFiles; i++ {
+			name := fmt.Sprintf("img-%03d.jpg", i)
+			if _, err := d.Exec(`DELETE FROM media_items WHERE id = ?`, i); err != nil {
+				t.Errorf("delete row %d: %v", i, err)
+				return
+			}
+			unlock, err := filelock.Lock(ctx, lockPath)
+			if err != nil {
+				t.Errorf("lock for delete %d: %v", i, err)
+				return
+			}
+			_ = os.Remove(filepath.Join(mediaDir, name))
+			unlock()
+		}
+	}()
+
+	var buf bytes.Buffer
+	if err := Write(ctx, &buf, dataDir, dbPath); err != nil {
+		wg.Wait()
+		t.Fatal(err)
+	}
+	wg.Wait()
+
+	fresh := t.TempDir()
+	if err := Restore(ctx, bytes.NewReader(buf.Bytes()), fresh, "site.db"); err != nil {
+		t.Fatal(err)
+	}
+	rd, err := db.Open(ctx, filepath.Join(fresh, "site.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rd.Close()
+	rows, err := rd.Query(`SELECT stored_name FROM media_items`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(fresh, "plugins", "media", name)); err != nil {
+			t.Fatalf("restored DB references %s which is missing from backup archive: %v", name, err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 }
