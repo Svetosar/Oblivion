@@ -74,7 +74,7 @@ plugins/            Official native plugins (auth, content, media) + boundary te
 admin/              React + TypeScript + Vite SPA sources and Playwright E2E tests
 plugin-sdks/        WASM starter templates (go, rust, python, csharp)
 deploy/             FROM scratch Containerfile and hardened docker-compose.yml
-site/               Static GitHub Pages documentation (this wiki)</code></pre>
+wiki/               Static GitHub Pages documentation (this wiki)</code></pre>
 
         <h2 id="conventions">Mandatory conventions</h2>
         <ul>
@@ -94,7 +94,7 @@ site/               Static GitHub Pages documentation (this wiki)</code></pre>
           <li><code>admin</code>: <code>npm ci</code>, <code>typecheck</code>, <code>npm audit --omit=dev</code>, and production build.</li>
           <li><code>e2e</code>: builds <code>bin/oblivion</code> with embedded SPA, installs Chromium via Playwright, and executes <code>npm --prefix admin run test:e2e</code>.</li>
         </ol>
-        <p><code>.github/workflows/pages.yml</code> deploys <code>site/</code> directly to GitHub Pages whenever <code>site/**</code> changes on <code>main</code>.</p>
+        <p><code>.github/workflows/pages.yml</code> deploys <code>wiki/</code> directly to GitHub Pages whenever <code>wiki/**</code> changes on <code>main</code>.</p>
 
         <div class="page-nav">
           <a href="plugins.html">← WASM Plugins (.wpkg v1)</a>

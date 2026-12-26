@@ -18,3 +18,9 @@ internal/admin/dist/*
 # compiled test binaries (go test -c / -cpuprofile)
 *.test
 *.out
+
+# local audit artifacts and archives
+AUDIT.ru.md
+TODO.audit.ru.md
+audit-assets/
+skiill.tar.xz
