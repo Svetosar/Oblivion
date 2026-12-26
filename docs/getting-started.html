@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Getting Started — Oblivion CMS Wiki</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button type="button" class="menu-btn" id="menu-toggle" aria-expanded="false" aria-controls="sidebar">Menu</button>
+      <a class="brand" href="index.html"><span class="brand-dot" aria-hidden="true"></span>Oblivion Wiki</a>
+      <span class="version-badge">v0.2.0</span>
+    </div>
+    <div class="header-actions">
+      <a class="icon-btn header-github" href="https://github.com/Svetosar/Oblivion" rel="noreferrer">GitHub</a>
+      <button type="button" class="icon-btn" id="theme-toggle">Dark</button>
+    </div>
+  </header>
+  <div class="layout">
+    <nav class="sidebar" id="sidebar" aria-label="Wiki navigation">
+      <div class="nav-group">
+        <p class="nav-group-title">Core</p>
+        <ul class="nav-list">
+          <li><a href="index.html">Overview</a></li>
+          <li><a href="getting-started.html" aria-current="page">Getting Started</a></li>
+          <li><a href="configuration.html">Configuration</a></li>
+          <li><a href="operations.html">Operations &amp; CLI</a></li>
+          <li><a href="administration.html">Administration &amp; RBAC</a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Reference &amp; Internals</p>
+        <ul class="nav-list">
+          <li><a href="api.html">HTTP API Reference</a></li>
+          <li><a href="architecture.html">Architecture &amp; Security</a></li>
+          <li><a href="plugins.html">Plugin Development</a></li>
+          <li><a href="contributing.html">Development</a></li>
+        </ul>
+      </div>
+    </nav>
+    <main class="main" id="main">
+      <article class="article">
+        <h1>Getting Started</h1>
+        <p class="lead">Container deployment, rootless Podman persistence, initial administrator bootstrap, secret admin prefix discovery, and TLS reverse proxy configuration.</p>
+
+        <h2 id="compose">Container deployment (Compose)</h2>
+        <p><code>deploy/docker-compose.yml</code> runs the <code>FROM scratch</code> image with a read-only root filesystem, non-root UID <code>65532</code>, all Linux capabilities dropped, <code>no-new-privileges</code>, a <code>512m</code> memory cap, and loopback-only port binding on <code>127.0.0.1:8080</code>. It works with both <code>docker compose</code> and <code>podman compose</code>.</p>
+        <pre><code>mkdir oblivion &amp;&amp; cd oblivion
+curl -fLO https://raw.githubusercontent.com/Svetosar/Oblivion/main/deploy/docker-compose.yml
+docker compose up -d</code></pre>
+
+        <h3 id="manual-podman">Manual Podman invocation</h3>
+        <pre><code>podman volume create oblivion-data
+podman run -d --name oblivion --restart unless-stopped \
+  --read-only --cap-drop=ALL --security-opt no-new-privileges --memory 512m \
+  -p 127.0.0.1:8080:8080 -v oblivion-data:/data \
+  -e OBLIVION_TRUSTED_PROXIES=127.0.0.1 \
+  localhost/oblivion:dev</code></pre>
+
+        <h3 id="rootless-linger">Rootless Podman across SSH logout &amp; reboots</h3>
+        <p>Rootless user containers stop when the last SSH session exits unless systemd lingering and the restart unit are enabled once:</p>
+        <pre><code>sudo loginctl enable-linger $USER
+systemctl --user enable --now podman-restart.service</code></pre>
+
+        <h2 id="bootstrap">First administrator &amp; secret admin URL</h2>
+        <p>The standard <code>/admin/</code> path returns <code>404</code>. On first startup, the server generates a random secret path prefix (stored in SQLite) and serves the admin SPA under it.</p>
+        <p>There are two supported bootstrap paths while zero users exist:</p>
+        <ol>
+          <li><strong>CLI (recommended, works interactively or with <code>--generate</code>):</strong>
+            <pre><code>docker compose exec oblivion /oblivion user create admin admin --generate
+docker compose exec oblivion /oblivion admin-path</code></pre>
+          </li>
+          <li><strong>One-time setup token (valid for 1 hour):</strong>
+            <pre><code>docker compose logs oblivion | grep setup_token
+docker compose exec oblivion /oblivion admin-path</code></pre>
+            Open the printed URL and submit the token, login, and password in the browser setup form.
+          </li>
+        </ol>
+        <div class="callout">
+          <strong>Cookie constraint on plain HTTP</strong>
+          By default <code>OBLIVION_SECURE_COOKIE=true</code> sets <code>Secure</code> and the <code>__Host-</code> cookie prefix. Browsers drop those cookies over plain <code>http://</code>. Use HTTPS via a reverse proxy in production; only set <code>OBLIVION_SECURE_COOKIE=false</code> for isolated local development.
+        </div>
+
+        <h2 id="reverse-proxy">Reverse proxy &amp; TLS</h2>
+        <p>Terminate TLS in front of <code>127.0.0.1:8080</code> and serve the site from the root of its own hostname (the <code>__Host-</code> prefix forbids a non-root <code>Path</code> and forbids a <code>Domain</code> attribute).</p>
+
+        <h3 id="caddy">Caddy</h3>
+        <p><code>/etc/caddy/Caddyfile</code> (automatic HTTPS and <code>X-Forwarded-For</code>):</p>
+        <pre><code>example.com {
+	reverse_proxy 127.0.0.1:8080
+}</code></pre>
+
+        <h3 id="nginx">Nginx</h3>
+        <p><code>/etc/nginx/sites-available/oblivion.conf</code>. Set <code>client_max_body_size 12m</code> so 10 MB image uploads do not fail with HTTP <code>413</code>:</p>
+        <pre><code>server {
+	listen 443 ssl http2;
+	server_name example.com;
+	# ssl_certificate / ssl_certificate_key ...
+
+	client_max_body_size 12m;
+
+	location / {
+		proxy_pass http://127.0.0.1:8080;
+		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
+	}
+}</code></pre>
+        <p>The application emits <code>Strict-Transport-Security: max-age=63072000</code> (without <code>includeSubDomains</code> or <code>preload</code>).</p>
+        <p>After starting behind a proxy, inspect <code>docker compose logs oblivion</code> for warnings about untrusted <code>X-Forwarded-For</code> headers and set <code>OBLIVION_TRUSTED_PROXIES</code> to the reported <code>client</code> IP/CIDR. See <a href="configuration.html#trusted-proxies">Trusted proxies</a>.</p>
+
+        <h2 id="first-steps">Initial editorial configuration</h2>
+        <ol>
+          <li><strong>Set <code>base_url</code></strong> in Settings to the canonical public origin (e.g. <code>https://example.com</code>, no trailing path). Without it, <code>/sitemap.xml</code>, <code>/feed.xml</code>, and canonical links are incomplete.</li>
+          <li><strong>Configure author bylines.</strong> The public author field accepts 2–32 Unicode characters (including Cyrillic and Latin letters, digits, space, <code>.</code>, <code>_</code>, <code>-</code>), must start with a letter or digit, and is rejected if it equals or contains any account login (including digit/Cyrillic homoglyphs).</li>
+          <li><strong>Password policy.</strong> Printable ASCII only (no Cyrillic), minimum 15 characters, enforced when passwords are created or changed.</li>
+        </ol>
+
+        <div class="page-nav">
+          <a href="index.html">← Overview</a>
+          <a href="configuration.html">Configuration →</a>
+        </div>
+        <footer class="site-footer">Oblivion CMS · AGPL-3.0-or-later</footer>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

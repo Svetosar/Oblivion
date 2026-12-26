@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Development — Oblivion CMS Wiki</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button type="button" class="menu-btn" id="menu-toggle" aria-expanded="false" aria-controls="sidebar">Menu</button>
+      <a class="brand" href="index.html"><span class="brand-dot" aria-hidden="true"></span>Oblivion Wiki</a>
+      <span class="version-badge">v0.2.0</span>
+    </div>
+    <div class="header-actions">
+      <a class="icon-btn header-github" href="https://github.com/Svetosar/Oblivion" rel="noreferrer">GitHub</a>
+      <button type="button" class="icon-btn" id="theme-toggle">Dark</button>
+    </div>
+  </header>
+  <div class="layout">
+    <nav class="sidebar" id="sidebar" aria-label="Wiki navigation">
+      <div class="nav-group">
+        <p class="nav-group-title">Core</p>
+        <ul class="nav-list">
+          <li><a href="index.html">Overview</a></li>
+          <li><a href="getting-started.html">Getting Started</a></li>
+          <li><a href="configuration.html">Configuration</a></li>
+          <li><a href="operations.html">Operations &amp; CLI</a></li>
+          <li><a href="administration.html">Administration &amp; RBAC</a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Reference &amp; Internals</p>
+        <ul class="nav-list">
+          <li><a href="api.html">HTTP API Reference</a></li>
+          <li><a href="architecture.html">Architecture &amp; Security</a></li>
+          <li><a href="plugins.html">Plugin Development</a></li>
+          <li><a href="contributing.html" aria-current="page">Development</a></li>
+        </ul>
+      </div>
+    </nav>
+    <main class="main" id="main">
+      <article class="article">
+        <h1>Development</h1>
+        <p class="lead">Build targets, verification commands, Playwright E2E regression tests, repository conventions, and license requirements.</p>
+
+        <h2 id="targets">Make &amp; npm targets</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Command</th><th>What it runs</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>make check</code></td><td><code>go vet ./...</code> and <code>go test -race ./...</code> (required before every commit).</td></tr>
+              <tr><td><code>make admin</code></td><td>Clears <code>internal/admin/dist</code> (preserving <code>.gitkeep</code>), runs <code>npm ci &amp;&amp; npm run build</code> in <code>admin/</code>.</td></tr>
+              <tr><td><code>make build</code></td><td>Builds static <code>bin/oblivion</code> with <code>CGO_ENABLED=0 -trimpath -ldflags "-s -w"</code> embedding <code>internal/admin/dist</code>.</td></tr>
+              <tr><td><code>make run</code></td><td>Runs <code>admin</code>, <code>build</code>, then launches <code>OBLIVION_SECURE_COOKIE=false bin/oblivion</code>.</td></tr>
+              <tr><td><code>make image</code></td><td>Builds container image with <code>podman build --format docker -f deploy/Containerfile</code> (preserves <code>HEALTHCHECK</code>).</td></tr>
+              <tr><td><code>cd admin &amp;&amp; npm run typecheck</code></td><td>Runs <code>tsc --noEmit</code> against the React/TypeScript SPA.</td></tr>
+              <tr><td><code>cd admin &amp;&amp; npm run test:e2e</code></td><td>Runs Playwright regression &amp; mobile overflow tests against the compiled <code>bin/oblivion</code> binary with a temp SQLite DB.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="layout">Repository layout</h2>
+        <pre><code>cmd/oblivion/       Server entry point and break-glass operator CLI
+sdk/                Public plugin API v1 (only allowed kernel import for plugins)
+internal/           Kernel packages: admin, backup, brand, config, db, filelock,
+                    httpx, plugins, server, wasmplug, wpkg
+plugins/            Official native plugins (auth, content, media) + boundary tests
+admin/              React + TypeScript + Vite SPA sources and Playwright E2E tests
+plugin-sdks/        WASM starter templates (go, rust, python, csharp)
+deploy/             FROM scratch Containerfile and hardened docker-compose.yml
+wiki/               Static GitHub Pages documentation (this wiki)</code></pre>
+
+        <h2 id="conventions">Mandatory conventions</h2>
+        <ul>
+          <li><strong>SPDX header:</strong> Every Go file begins with <code>// SPDX-License-Identifier: AGPL-3.0-or-later</code>.</li>
+          <li><strong>License compatibility:</strong> Every new Go or npm dependency must be compatible with AGPL-3.0-or-later.</li>
+          <li><strong>Plugin isolation:</strong> Official plugins may import only <code>oblivion/sdk</code> from the kernel (verified by <code>plugins/boundary_test.go</code>).</li>
+          <li><strong>Cache invalidation:</strong> Every write in <code>plugins/content</code> that affects the front page, sitemap, or feed must bump <code>Plugin.version</code> before responding.</li>
+          <li><strong>Middleware tests:</strong> Test HTTP behavior through the real middleware chain (<code>plugins/integration_test.go</code>).</li>
+          <li><strong>No CGO:</strong> Keep builds strictly pure Go (<code>CGO_ENABLED=0</code>). Target <code>GOMEMLIMIT=256MiB</code> (or <code>200MiB</code> on 512 MB hosts).</li>
+          <li><strong>Localization:</strong> Public site and admin UI copy are in Russian; code, comments, commit messages, and this wiki are in English.</li>
+        </ul>
+
+        <h2 id="ci">Continuous integration</h2>
+        <p><code>.github/workflows/ci.yml</code> runs three jobs on pushes and pull requests to <code>main</code> and <code>develop</code>:</p>
+        <ol>
+          <li><code>go</code>: <code>go vet ./...</code>, <code>go test -race ./...</code>, and <code>govulncheck ./...</code>.</li>
+          <li><code>admin</code>: <code>npm ci</code>, <code>typecheck</code>, <code>npm audit --omit=dev</code>, and production build.</li>
+          <li><code>e2e</code>: builds <code>bin/oblivion</code> with embedded SPA, installs Chromium via Playwright, and executes <code>npm --prefix admin run test:e2e</code>.</li>
+        </ol>
+        <p><code>.github/workflows/pages.yml</code> deploys <code>wiki/</code> directly to GitHub Pages whenever <code>wiki/**</code> changes on <code>main</code>.</p>
+
+        <div class="page-nav">
+          <a href="plugins.html">← WASM Plugins (.wpkg v1)</a>
+          <a href="index.html">Back to Overview</a>
+        </div>
+        <footer class="site-footer">Oblivion CMS · AGPL-3.0-or-later</footer>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

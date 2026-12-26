@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Oblivion CMS Wiki — Overview</title>
+  <meta name="description" content="Technical reference wiki for Oblivion CMS: architecture, deployment, security model, operator CLI, and WASM plugin ABI.">
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button type="button" class="menu-btn" id="menu-toggle" aria-expanded="false" aria-controls="sidebar">Menu</button>
+      <a class="brand" href="index.html"><span class="brand-dot" aria-hidden="true"></span>Oblivion Wiki</a>
+      <span class="version-badge">v0.2.0</span>
+    </div>
+    <div class="header-actions">
+      <a class="icon-btn header-github" href="https://github.com/Svetosar/Oblivion" rel="noreferrer">GitHub</a>
+      <button type="button" class="icon-btn" id="theme-toggle">Dark</button>
+    </div>
+  </header>
+  <div class="layout">
+    <nav class="sidebar" id="sidebar" aria-label="Wiki navigation">
+      <div class="nav-group">
+        <p class="nav-group-title">Core</p>
+        <ul class="nav-list">
+          <li><a href="index.html" aria-current="page">Overview</a></li>
+          <li><a href="getting-started.html">Getting Started</a></li>
+          <li><a href="configuration.html">Configuration</a></li>
+          <li><a href="operations.html">Operations &amp; CLI</a></li>
+          <li><a href="administration.html">Administration &amp; RBAC</a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Reference &amp; Internals</p>
+        <ul class="nav-list">
+          <li><a href="api.html">HTTP API Reference</a></li>
+          <li><a href="architecture.html">Architecture &amp; Security</a></li>
+          <li><a href="plugins.html">Plugin Development</a></li>
+          <li><a href="contributing.html">Development</a></li>
+        </ul>
+      </div>
+    </nav>
+    <main class="main" id="main">
+      <article class="article">
+        <h1>Oblivion CMS</h1>
+        <p class="lead">Single-binary, pure-Go newspaper CMS backed by SQLite WAL and a capability-gated plugin kernel. Public UI and admin SPA are localized in Russian; technical docs are in English.</p>
+
+        <div class="callout warn">
+          <strong>AI-authored software</strong>
+          Code, tests, and documentation were produced with AI assistance. Verify configuration against your threat model, test upgrades on a copy of <code>/data</code>, and maintain off-host backups.
+        </div>
+
+        <div class="stats">
+          <div class="stat">
+            <div class="stat-value">CGO_ENABLED=0</div>
+            <div class="stat-label">Static binary, <code>FROM scratch</code></div>
+          </div>
+          <div class="stat">
+            <div class="stat-value">512 MB</div>
+            <div class="stat-label">Host target (1 CPU, <code>GOMEMLIMIT=200MiB</code>)</div>
+          </div>
+          <div class="stat">
+            <div class="stat-value">4.26 ms</div>
+            <div class="stat-label">Cold front page, 10k posts / 1 rubric</div>
+          </div>
+          <div class="stat">
+            <div class="stat-value">AGPL-3.0+</div>
+            <div class="stat-label">License (SPDX per Go file)</div>
+          </div>
+        </div>
+
+        <h2 id="invariants">Design invariants</h2>
+        <ul>
+          <li><strong>Minimal kernel, plugin-first boundary.</strong> Authentication (<code>auth</code>), editorial publishing (<code>content</code>), and media storage (<code>media</code>) are official plugins importing only <code>sdk/</code> v1 (enforced by <code>plugins/boundary_test.go</code>).</li>
+          <li><strong>Fail closed.</strong> Missing or failing <code>sdk.ServiceIdentity</code> aborts startup or returns HTTP <code>500</code>; requests never degrade to anonymous.</li>
+          <li><strong>Zero external runtime dependencies.</strong> Pure-Go SQLite (<code>modernc.org/sqlite</code>), embedded React/TypeScript admin SPA (<code>internal/admin/dist</code>), bundled WOFF2 fonts (CSP <code>default-src 'self'</code>), and pure-Go WebAssembly runtime (<code>wazero</code>).</li>
+          <li><strong>Explicit environment-only configuration.</strong> No config files, no remote config fetches; all runtime parameters are read from <code>OBLIVION_*</code> environment variables (see <a href="configuration.html">Configuration</a>).</li>
+          <li><strong>Coordinated live state.</strong> Backups take a <code>VACUUM INTO</code> snapshot and hold a shared advisory <code>flock</code> on <code>&lt;dataDir&gt;/.backup.lock</code> until file archival finishes (see <a href="operations.html#backup">Backup and restore</a>).</li>
+        </ul>
+
+        <h2 id="quick-deploy">Quick deploy</h2>
+        <pre><code>mkdir oblivion &amp;&amp; cd oblivion
+curl -fLO https://raw.githubusercontent.com/Svetosar/Oblivion/main/deploy/docker-compose.yml
+docker compose up -d
+
+# Bootstrap first admin and reveal the secret admin URL (/admin/ returns 404):
+docker compose exec oblivion /oblivion user create admin admin --generate
+docker compose exec oblivion /oblivion admin-path</code></pre>
+        <p>Terminate TLS in front of <code>127.0.0.1:8080</code> and set <code>OBLIVION_TRUSTED_PROXIES</code> to the proxy peer address. Full details in <a href="getting-started.html">Getting Started</a>.</p>
+
+        <h2 id="benchmarks">Measured performance</h2>
+        <p>Two reference measurements exist in the repository:</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Workload</th><th>Environment</th><th>Result</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>24 MP JPEG upload + 480/960/1600 variants</td>
+                <td><code>localhost/oblivion:dev</code>, <code>--memory=384m --cpus=1 -e GOMEMLIMIT=200MiB</code></td>
+                <td>3.05 s; peak RSS <code>VmHWM</code> ~97.4 MiB</td>
+              </tr>
+              <tr>
+                <td>32 concurrent clients, 3 s (<code>/</code>, <code>/rubric/gorod</code>, 404)</td>
+                <td>Same container profile</td>
+                <td>3,208 ok, 0 errors, <code>OOMKilled: false</code></td>
+              </tr>
+              <tr>
+                <td>Cold <code>buildFrontPageData</code> (10,000 posts)</td>
+                <td><code>go test -bench</code>, Intel N150, indexed per-rubric <code>LIMIT 3</code></td>
+                <td>4.26 ms (1 rubric), 4.90 ms (10), 7.41 ms (50)</td>
+              </tr>
+              <tr>
+                <td>Admin archive search (10,000 posts, Cyrillic <code>q</code>)</td>
+                <td><code>go test -bench</code>, Intel N150, <code>instr(title_search, ?) &gt; 0</code></td>
+                <td>4.98 ms/op</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="articles">Wiki index</h2>
+        <div class="card-grid">
+          <a class="card" href="getting-started.html">
+            <div class="card-title">Getting Started</div>
+            <p class="card-desc">Container hardening flags, rootless Podman linger, bootstrap, Caddy/Nginx, TLS &amp; HSTS.</p>
+          </a>
+          <a class="card" href="configuration.html">
+            <div class="card-title">Configuration</div>
+            <p class="card-desc">Exact <code>OBLIVION_*</code> reference, trusted proxies, 512 MB profile, fail2ban JSON filter.</p>
+          </a>
+          <a class="card" href="operations.html">
+            <div class="card-title">Operations &amp; CLI</div>
+            <p class="card-desc"><code>/oblivion</code> break-glass commands, TTY guards, <code>flock</code>-coordinated backups, upgrades.</p>
+          </a>
+          <a class="card" href="administration.html">
+            <div class="card-title">Administration &amp; RBAC</div>
+            <p class="card-desc">Role matrix, rubrics, placement, 412 conflicts, Unicode bylines, media quotas, security ops.</p>
+          </a>
+          <a class="card" href="api.html">
+            <div class="card-title">HTTP API Reference</div>
+            <p class="card-desc">All <code>/api/v1/*</code> endpoints, CSRF/cookie rules, status codes, and public routes.</p>
+          </a>
+          <a class="card" href="architecture.html">
+            <div class="card-title">Architecture &amp; Security</div>
+            <p class="card-desc">Kernel boundaries, SQLite pragmas, auth/CSRF/BREACH/EXIF, singleflight cache.</p>
+          </a>
+          <a class="card" href="plugins.html">
+            <div class="card-title">Plugin Development</div>
+            <p class="card-desc"><code>manifest.json</code> schema, WASM ABI, Ed25519 catalogs, atomic updates, native <code>sdk/</code> v1.</p>
+          </a>
+          <a class="card" href="contributing.html">
+            <div class="card-title">Development</div>
+            <p class="card-desc"><code>make check</code>, SPA build, Playwright E2E, repository layout, license policy.</p>
+          </a>
+        </div>
+
+        <footer class="site-footer">
+          Oblivion CMS · AGPL-3.0-or-later · <a href="https://github.com/Svetosar/Oblivion" rel="noreferrer">Source repository</a>
+        </footer>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

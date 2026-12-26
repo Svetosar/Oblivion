@@ -1,7 +1,6 @@
 /bin/
 /dist/
 /data/
-/docs/
 *.db
 *.db-wal
 *.db-shm
@@ -24,3 +23,4 @@ AUDIT.ru.md
 TODO.audit.ru.md
 audit-assets/
 skiill.tar.xz
+GUIDE.ru.md

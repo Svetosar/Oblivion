@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Administration &amp; RBAC — Oblivion CMS Wiki</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button type="button" class="menu-btn" id="menu-toggle" aria-expanded="false" aria-controls="sidebar">Menu</button>
+      <a class="brand" href="index.html"><span class="brand-dot" aria-hidden="true"></span>Oblivion Wiki</a>
+      <span class="version-badge">v0.2.0</span>
+    </div>
+    <div class="header-actions">
+      <a class="icon-btn header-github" href="https://github.com/Svetosar/Oblivion" rel="noreferrer">GitHub</a>
+      <button type="button" class="icon-btn" id="theme-toggle">Dark</button>
+    </div>
+  </header>
+  <div class="layout">
+    <nav class="sidebar" id="sidebar" aria-label="Wiki navigation">
+      <div class="nav-group">
+        <p class="nav-group-title">Core</p>
+        <ul class="nav-list">
+          <li><a href="index.html">Overview</a></li>
+          <li><a href="getting-started.html">Getting Started</a></li>
+          <li><a href="configuration.html">Configuration</a></li>
+          <li><a href="operations.html">Operations &amp; CLI</a></li>
+          <li><a href="administration.html" aria-current="page">Administration &amp; RBAC</a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Reference &amp; Internals</p>
+        <ul class="nav-list">
+          <li><a href="api.html">HTTP API Reference</a></li>
+          <li><a href="architecture.html">Architecture &amp; Security</a></li>
+          <li><a href="plugins.html">Plugin Development</a></li>
+          <li><a href="contributing.html">Development</a></li>
+        </ul>
+      </div>
+    </nav>
+    <main class="main" id="main">
+      <article class="article">
+        <h1>Administration &amp; RBAC</h1>
+        <p class="lead">Role/permission matrix, editorial workflow (rubrics, front-page placement, optimistic locking, bylines), media rules, and security operations.</p>
+
+        <h2 id="rbac">Roles &amp; permissions</h2>
+        <p>Defined in <code>plugins/auth/roles.go</code>. Permission checks are enforced by the owning plugin via <code>sdk.Principal.Can(perm)</code>.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Role</th><th>Permission strings</th></tr></thead>
+            <tbody>
+              <tr><td><code>admin</code></td><td><code>*</code> (full access, including user/plugin/settings management and rubric deletion)</td></tr>
+              <tr><td><code>editor</code></td><td><code>content.read</code>, <code>content.write</code>, <code>content.publish</code>, <code>media.read</code>, <code>media.write</code>, <code>media.manage</code></td></tr>
+              <tr><td><code>author</code></td><td><code>content.read</code>, <code>content.write.own</code>, <code>media.read</code>, <code>media.write</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="action-matrix">Action matrix</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Action</th><th>author</th><th>editor</th><th>admin</th></tr></thead>
+            <tbody>
+              <tr><td>List / read content &amp; rubrics</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+              <tr><td>Create &amp; edit own drafts</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+              <tr><td>Edit / delete other users' items</td><td>No</td><td>Yes</td><td>Yes</td></tr>
+              <tr><td>Publish / unpublish &amp; set <code>placement</code></td><td>No</td><td>Yes</td><td>Yes</td></tr>
+              <tr><td>Create / rename / reorder rubrics</td><td>No</td><td>Yes</td><td>Yes</td></tr>
+              <tr><td>Delete rubrics</td><td>No</td><td>No</td><td>Yes</td></tr>
+              <tr><td>Upload media &amp; delete own uploads</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+              <tr><td>Delete other users' media</td><td>No</td><td>Yes</td><td>Yes</td></tr>
+              <tr><td>Manage users, site settings, plugins, catalogs</td><td>No</td><td>No</td><td>Yes</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="editorial">Editorial workflow</h2>
+        <h3 id="kinds-slugs">Articles vs pages</h3>
+        <ul>
+          <li><strong><code>post</code>:</strong> Shown on the front page, rubric pages, sitemap, and RSS feed. Supports <code>rubric_id</code>, <code>dek</code> (max 300 chars), <code>cover_media</code>, <code>cover_caption</code> (max 300 chars), <code>placement</code>, and public <code>byline</code>.</li>
+          <li><strong><code>page</code>:</strong> Standalone document served at <code>/{slug}</code>. Never displays an author byline.</li>
+          <li><strong>Slugs:</strong> Auto-generated from title when omitted; validated as lowercase ASCII alphanumeric + hyphens (<code>[a-z0-9]+(-[a-z0-9]+)*</code>). Changing the slug of an already-published item triggers a warning in the editor because existing external links and search-engine indexes break.</li>
+        </ul>
+
+        <h3 id="rubrics">Rubrics</h3>
+        <p>Rubrics are topic sections served at <code>/rubric/{slug}</code>. Colors are restricted to a fixed contrast-checked palette: <code>blue</code>, <code>green</code>, <code>purple</code>, <code>teal</code>, <code>brown</code>, <code>olive</code>, <code>slate</code>, <code>crimson</code>. Arbitrary hex colors are rejected.</p>
+        <p>Deleting a rubric requires <code>admin</code>. The foreign key uses <code>ON DELETE SET NULL</code>, so articles survive with <code>rubric_id = NULL</code>.</p>
+
+        <h3 id="placement">Front-page placement</h3>
+        <ul>
+          <li><code>0</code> — Normal chronological feed only.</li>
+          <li><code>1</code> — Lead story (hero slot). If no published post has <code>placement = 1</code>, the newest published post is promoted automatically.</li>
+          <li><code>2</code> — Important stories sidebar (up to 4 newest published posts, excluding the active lead).</li>
+        </ul>
+        <p>The active lead story's ID is excluded from per-rubric homepage blocks (up to 3 posts per non-empty rubric) so it never occupies two consecutive top slots on mobile viewports.</p>
+
+        <h3 id="conflicts">Concurrent editing &amp; conflict resolution</h3>
+        <p>Every item carries an integer <code>version</code> incremented on every update. If two editors save concurrently, the stale save receives HTTP <code>412</code>. The editor keeps your local text intact, fetches the latest server copy, displays a field-by-field diff, provides a button to copy your local Markdown, and binds any overwrite confirmation to the <em>viewed</em> server version. If a third edit lands before you confirm, conflict detection fires again.</p>
+
+        <h3 id="bylines">Author bylines &amp; privacy</h3>
+        <p>Account logins (<code>author_name</code>) are strictly internal to the admin panel. Public pages render only the article's <code>byline</code> (empty byline = no author shown; nothing falls back to the login).</p>
+        <ul>
+          <li>Set a personal default in <strong>Account → Profile</strong> (<code>default_byline</code>), auto-filled into new posts.</li>
+          <li>Validation: 2–32 Unicode characters (Cyrillic or Latin letters, ASCII digits, space, <code>.</code>, <code>_</code>, <code>-</code>), starting with a letter or digit.</li>
+          <li>Anti-login-leak check (<code>auth.NameTaken</code>): rejects any nickname matching or containing any login after lowercasing, stripping separators, and folding digit/ligature/Cyrillic homoglyphs (e.g. Cyrillic <code>а</code> → Latin <code>a</code>).</li>
+          <li>If a new account is later created whose login matches an existing post's byline, the public site stops displaying that byline automatically. If the account lookup service is unreachable, saves fail closed with HTTP <code>503</code> and public pages suppress the byline without caching the error state.</li>
+        </ul>
+
+        <h2 id="media-ops">Media library</h2>
+        <ul>
+          <li>Accepted formats: JPEG, PNG, GIF, WebP (detected by magic bytes, never by filename extension).</li>
+          <li>Limits: 10 MB upload size (remember Nginx <code>client_max_body_size 12m</code>), 24 megapixels decoded maximum.</li>
+          <li>Processing: EXIF/GPS metadata stripped; <code>480</code>, <code>960</code>, and <code>1600</code> px responsive variants generated and served with <code>srcset</code>.</li>
+          <li>Quota: per-user total bytes across originals and variants are enforced on upload (HTTP <code>413</code> when exceeded).</li>
+        </ul>
+
+        <h2 id="security-admin">Security administration</h2>
+        <ul>
+          <li><strong>Login protection:</strong> proof-of-work challenge, adaptive slider puzzle after suspicious activity, hidden honeypot field, per-network and per-username rate throttling, and rate-limit slot reservation before Argon2id hashing.</li>
+          <li><strong>Password policy:</strong> printable ASCII only, minimum 15 characters.</li>
+          <li><strong>Secret admin URL rotation:</strong> run <code>/oblivion admin-path --rotate</code> and restart the container to invalidate the old prefix.</li>
+          <li><strong>Immediate session revocation:</strong> run <code>/oblivion user revoke-sessions LOGIN</code> (or <code>--all</code>) during incident response without changing passwords.</li>
+          <li><strong>Last-admin safeguard:</strong> neither the API nor CLI allows disabling the last active administrator account.</li>
+          <li><strong>Break-glass recovery:</strong> if all admins are locked out, reset a password directly via <code>/oblivion user reset-password LOGIN --generate</code> or inspect DB/admin status with <code>/oblivion doctor --show-admin-path</code>.</li>
+        </ul>
+
+        <div class="page-nav">
+          <a href="operations.html">← Operations &amp; CLI</a>
+          <a href="api.html">HTTP API Reference →</a>
+        </div>
+        <footer class="site-footer">Oblivion CMS · AGPL-3.0-or-later</footer>
+      </article>
+    </main>
+  </div>
+</body>
+</html>
