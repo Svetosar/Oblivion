@@ -29,13 +29,15 @@
           <li><a href="getting-started.html">Getting Started</a></li>
           <li><a href="configuration.html">Configuration</a></li>
           <li><a href="operations.html">Operations &amp; CLI</a></li>
+          <li><a href="administration.html">Administration &amp; RBAC</a></li>
         </ul>
       </div>
       <div class="nav-group">
-        <p class="nav-group-title">Internals</p>
+        <p class="nav-group-title">Reference &amp; Internals</p>
         <ul class="nav-list">
+          <li><a href="api.html">HTTP API Reference</a></li>
           <li><a href="architecture.html" aria-current="page">Architecture &amp; Security</a></li>
-          <li><a href="plugins.html">WASM Plugins (.wpkg v1)</a></li>
+          <li><a href="plugins.html">Plugin Development</a></li>
           <li><a href="contributing.html">Development</a></li>
         </ul>
       </div>
@@ -110,8 +112,8 @@
         <p>Every <code>content_items</code> row carries a monotonic integer <code>version</code> (<code>migrations/0003_version.sql</code>). Updates execute <code>WHERE id=? AND version=?</code>; concurrent edits return HTTP <code>412 Precondition Failed</code>. The admin editor fetches the current server record, renders a per-field diff, lets the user copy their local text, and pins any confirmed overwrite to the <em>viewed</em> server version so a third intervening edit re-triggers conflict detection.</p>
 
         <div class="page-nav">
-          <a href="operations.html">← Operations &amp; CLI</a>
-          <a href="plugins.html">WASM Plugins (.wpkg v1) →</a>
+          <a href="api.html">← HTTP API Reference</a>
+          <a href="plugins.html">Plugin Development →</a>
         </div>
         <footer class="site-footer">Oblivion CMS · AGPL-3.0-or-later</footer>
       </article>

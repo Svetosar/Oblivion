@@ -30,13 +30,15 @@
           <li><a href="getting-started.html">Getting Started</a></li>
           <li><a href="configuration.html">Configuration</a></li>
           <li><a href="operations.html">Operations &amp; CLI</a></li>
+          <li><a href="administration.html">Administration &amp; RBAC</a></li>
         </ul>
       </div>
       <div class="nav-group">
-        <p class="nav-group-title">Internals</p>
+        <p class="nav-group-title">Reference &amp; Internals</p>
         <ul class="nav-list">
+          <li><a href="api.html">HTTP API Reference</a></li>
           <li><a href="architecture.html">Architecture &amp; Security</a></li>
-          <li><a href="plugins.html">WASM Plugins (.wpkg v1)</a></li>
+          <li><a href="plugins.html">Plugin Development</a></li>
           <li><a href="contributing.html">Development</a></li>
         </ul>
       </div>
@@ -135,13 +137,21 @@ docker compose exec oblivion /oblivion admin-path</code></pre>
             <div class="card-title">Operations &amp; CLI</div>
             <p class="card-desc"><code>/oblivion</code> break-glass commands, TTY guards, <code>flock</code>-coordinated backups, upgrades.</p>
           </a>
+          <a class="card" href="administration.html">
+            <div class="card-title">Administration &amp; RBAC</div>
+            <p class="card-desc">Role matrix, rubrics, placement, 412 conflicts, Unicode bylines, media quotas, security ops.</p>
+          </a>
+          <a class="card" href="api.html">
+            <div class="card-title">HTTP API Reference</div>
+            <p class="card-desc">All <code>/api/v1/*</code> endpoints, CSRF/cookie rules, status codes, and public routes.</p>
+          </a>
           <a class="card" href="architecture.html">
             <div class="card-title">Architecture &amp; Security</div>
-            <p class="card-desc">Kernel boundaries, SQLite pragmas, auth/CSRF/BREACH/EXIF, singleflight cache, Unicode bylines.</p>
+            <p class="card-desc">Kernel boundaries, SQLite pragmas, auth/CSRF/BREACH/EXIF, singleflight cache.</p>
           </a>
           <a class="card" href="plugins.html">
-            <div class="card-title">WASM Plugins (.wpkg v1)</div>
-            <p class="card-desc"><code>wazero</code> ABI, imports/exports, Ed25519 catalogs, atomic 4-phase updates &amp; recovery.</p>
+            <div class="card-title">Plugin Development</div>
+            <p class="card-desc"><code>manifest.json</code> schema, WASM ABI, Ed25519 catalogs, atomic updates, native <code>sdk/</code> v1.</p>
           </a>
           <a class="card" href="contributing.html">
             <div class="card-title">Development</div>

@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HTTP API Reference — Oblivion CMS Wiki</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button type="button" class="menu-btn" id="menu-toggle" aria-expanded="false" aria-controls="sidebar">Menu</button>
+      <a class="brand" href="index.html"><span class="brand-dot" aria-hidden="true"></span>Oblivion Wiki</a>
+      <span class="version-badge">v0.2.0</span>
+    </div>
+    <div class="header-actions">
+      <a class="icon-btn header-github" href="https://github.com/Svetosar/Oblivion" rel="noreferrer">GitHub</a>
+      <button type="button" class="icon-btn" id="theme-toggle">Dark</button>
+    </div>
+  </header>
+  <div class="layout">
+    <nav class="sidebar" id="sidebar" aria-label="Wiki navigation">
+      <div class="nav-group">
+        <p class="nav-group-title">Core</p>
+        <ul class="nav-list">
+          <li><a href="index.html">Overview</a></li>
+          <li><a href="getting-started.html">Getting Started</a></li>
+          <li><a href="configuration.html">Configuration</a></li>
+          <li><a href="operations.html">Operations &amp; CLI</a></li>
+          <li><a href="administration.html">Administration &amp; RBAC</a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Reference &amp; Internals</p>
+        <ul class="nav-list">
+          <li><a href="api.html" aria-current="page">HTTP API Reference</a></li>
+          <li><a href="architecture.html">Architecture &amp; Security</a></li>
+          <li><a href="plugins.html">Plugin Development</a></li>
+          <li><a href="contributing.html">Development</a></li>
+        </ul>
+      </div>
+    </nav>
+    <main class="main" id="main">
+      <article class="article">
+        <h1>HTTP API Reference</h1>
+        <p class="lead">Complete route map, authentication/CSRF requirements, query parameters, status codes, and public endpoints derived directly from <code>plugins/</code> and <code>internal/plugins/api.go</code>.</p>
+
+        <h2 id="conventions">Conventions &amp; security headers</h2>
+        <ul>
+          <li><strong>Base prefixes:</strong> <code>/api/v1/auth</code>, <code>/api/v1/content</code>, <code>/api/v1/media</code>, <code>/api/v1/kernel</code>, and <code>/api/v1/ext/{id}</code> (WASM plugins).</li>
+          <li><strong>Session cookies:</strong> With <code>OBLIVION_SECURE_COOKIE=true</code>, cookies use the <code>__Host-</code> prefix, <code>HttpOnly</code>, <code>Secure</code>, and <code>SameSite=Strict</code>.</li>
+          <li><strong>CSRF on mutations:</strong> State-changing API calls (<code>POST</code>, <code>PUT</code>, <code>PATCH</code>, <code>DELETE</code>) require the session CSRF header (value returned by <code>GET /api/v1/auth/me</code>, <code>POST /auth/login</code>, or <code>POST /auth/setup</code>) and pass <code>Origin</code> / <code>Sec-Fetch-Site</code> checks.</li>
+          <li><strong>Caching &amp; BREACH:</strong> <code>sdk.WriteJSON</code> sets <code>Cache-Control: no-store</code> and <code>Content-Type: application/json; charset=utf-8</code>. Responses with <code>no-store</code> are never gzip-compressed.</li>
+          <li><strong>Error format:</strong> <code>{"error":"message"}</code> via <code>sdk.WriteError</code>.</li>
+        </ul>
+
+        <h3 id="status-codes">Status codes</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Code</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>400</code></td><td>Validation failure (unknown JSON field, invalid slug/byline/color, malformed query param).</td></tr>
+              <tr><td><code>401</code></td><td>Missing or invalid session principal.</td></tr>
+              <tr><td><code>403</code></td><td>Insufficient permission or CSRF failure.</td></tr>
+              <tr><td><code>404</code></td><td>Resource not found (or plugin/route disabled).</td></tr>
+              <tr><td><code>409</code></td><td>Conflict (duplicate slug, rubric cap reached, essential plugin disable, reverse dependency).</td></tr>
+              <tr><td><code>412</code></td><td>Optimistic lock mismatch (stale <code>version</code> on <code>PUT /content/items/{id}</code>).</td></tr>
+              <tr><td><code>413</code></td><td>Body exceeds route limit or user media storage quota exceeded.</td></tr>
+              <tr><td><code>429</code></td><td>Rate limiter block (login / password check).</td></tr>
+              <tr><td><code>500</code></td><td>Internal error or fail-closed identity failure.</td></tr>
+              <tr><td><code>503</code></td><td>Transient overload (Argon2id semaphore busy, <code>Retry-After: 2</code>; WASM busy, <code>Retry-After: 1</code>) or fail-closed <code>accounts.NameTaken</code> failure.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="auth">Auth API (<code>/api/v1/auth</code>)</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Method &amp; Path</th><th>Auth / Perm</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><code>GET /setup</code></td><td>Public</td><td>Returns <code>{"available": boolean}</code> while zero users exist.</td></tr>
+              <tr><td><code>POST /setup</code></td><td>Setup token</td><td>Creates the first administrator using one-time <code>setup_token</code> (1 h TTL).</td></tr>
+              <tr><td><code>GET /challenge</code></td><td>Public</td><td>Issues PoW challenge (<code>salt</code>, <code>difficulty</code>, <code>exp</code>, <code>sig</code>) and optional <code>puzzle_required</code>/<code>puzzle_id</code>.</td></tr>
+              <tr><td><code>GET /captcha/{id}/bg.png</code></td><td>Public</td><td>Adaptive puzzle background image.</td></tr>
+              <tr><td><code>GET /captcha/{id}/piece.png</code></td><td>Public</td><td>Adaptive puzzle slider piece image.</td></tr>
+              <tr><td><code>POST /login</code></td><td>Public</td><td>Verifies PoW (+ puzzle if required), honeypot, rate-limit slot, and Argon2id password. Returns session + CSRF token.</td></tr>
+              <tr><td><code>POST /logout</code></td><td>Session</td><td>Deletes the current session and clears cookies.</td></tr>
+              <tr><td><code>GET /me</code></td><td>Session</td><td>Returns current user (<code>id</code>, <code>username</code>, <code>role</code>, <code>default_byline</code>), resolved permissions map, and <code>csrf</code>.</td></tr>
+              <tr><td><code>PUT /profile</code></td><td>Session</td><td>Updates <code>{"default_byline": "..."}</code>. Empty clears it. Validated for Unicode rules + <code>NameTaken</code>.</td></tr>
+              <tr><td><code>POST /password</code></td><td>Session</td><td>Verifies <code>current</code> through the rate-limited Argon2id pipeline, stores <code>new</code> (min 15 printable ASCII chars), revokes other sessions.</td></tr>
+              <tr><td><code>GET /users</code></td><td><code>users.manage</code></td><td>Lists accounts (<code>id</code>, <code>username</code>, <code>role</code>, <code>disabled</code>, <code>created_at</code>).</td></tr>
+              <tr><td><code>POST /users</code></td><td><code>users.manage</code></td><td>Creates an account with role <code>admin</code>, <code>editor</code>, or <code>author</code>.</td></tr>
+              <tr><td><code>PATCH /users/{id}</code></td><td><code>users.manage</code></td><td>Updates role, disabled flag, or resets password (last active admin cannot be disabled).</td></tr>
+              <tr><td><code>DELETE /users/{id}</code></td><td><code>users.manage</code></td><td>Deletes an account (invalidates <code>accounts</code> cache immediately).</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="content">Content API (<code>/api/v1/content</code>)</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Method &amp; Path</th><th>Auth / Perm</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><code>GET /items</code></td><td><code>content.read</code></td><td>Filters: <code>kind</code> (<code>post</code>|<code>page</code>), <code>status</code> (<code>draft</code>|<code>published</code>), <code>rubric_id</code> (int or <code>none</code>), <code>q</code> (&lt;= 100 chars, case-insensitive Cyrillic/Latin <code>instr(title_search, ?) &gt; 0</code>), <code>limit</code>, <code>offset</code>.</td></tr>
+              <tr><td><code>GET /items/{id}</code></td><td><code>content.read</code></td><td>Full item record including <code>body_md</code>, <code>body_html</code>, <code>version</code>, <code>byline</code>, and newspaper fields.</td></tr>
+              <tr><td><code>POST /items</code></td><td><code>content.write</code> or <code>content.write.own</code></td><td>Creates draft/post/page. Publishing requires <code>content.publish</code>; setting <code>placement &gt; 0</code> requires <code>content.publish</code>. Bumps <code>Plugin.version</code>.</td></tr>
+              <tr><td><code>PUT /items/{id}</code></td><td><code>content.write</code> or owner with <code>content.write.own</code></td><td>Requires current <code>version</code>. Executes <code>WHERE id=? AND version=?</code>; returns <code>412</code> on mismatch. Bumps <code>Plugin.version</code>.</td></tr>
+              <tr><td><code>DELETE /items/{id}</code></td><td><code>content.write</code> or owner with <code>content.write.own</code></td><td>Deletes item and bumps <code>Plugin.version</code>. Returns <code>204</code>.</td></tr>
+              <tr><td><code>POST /preview</code></td><td>Authenticated writer</td><td>Renders <code>{"body_md": "..."}</code> with the exact <code>goldmark</code> + <code>bluemonday</code> pipeline used on publish. Returns <code>{"html": "..."}</code>.</td></tr>
+              <tr><td><code>GET /rubrics</code></td><td><code>content.read</code></td><td>Lists rubrics ordered by <code>position</code>.</td></tr>
+              <tr><td><code>POST /rubrics</code></td><td><code>content.publish</code></td><td>Creates rubric (<code>name</code>, fixed-palette <code>color</code>, optional <code>slug</code>).</td></tr>
+              <tr><td><code>PUT /rubrics/order</code></td><td><code>content.publish</code></td><td>Reorders rubrics: <code>{"ids": [...]}</code> must contain every rubric ID exactly once.</td></tr>
+              <tr><td><code>PUT /rubrics/{id}</code></td><td><code>content.publish</code></td><td>Updates rubric <code>name</code>, <code>slug</code>, and <code>color</code>.</td></tr>
+              <tr><td><code>DELETE /rubrics/{id}</code></td><td>Admin (<code>*</code>)</td><td>Deletes rubric; linked items keep their data with <code>rubric_id = NULL</code> (<code>ON DELETE SET NULL</code>).</td></tr>
+              <tr><td><code>GET /settings</code></td><td><code>content.read</code></td><td>Returns <code>site_title</code>, <code>site_description</code>, <code>base_url</code>, <code>content_lang</code>, <code>timezone</code>.</td></tr>
+              <tr><td><code>PUT /settings</code></td><td>Admin (<code>*</code>)</td><td>Updates site settings and bumps <code>Plugin.version</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Item JSON fields (<code>itemView</code>): <code>id</code>, <code>kind</code>, <code>slug</code>, <code>title</code>, <code>body_md</code>, <code>body_html</code>, <code>status</code>, <code>author_id</code>, <code>author_name</code> (admin-only; never published), <code>created_at</code>, <code>updated_at</code>, <code>published_at</code>, <code>version</code>, <code>byline</code>, <code>rubric_id</code>, <code>dek</code>, <code>cover_media</code>, <code>cover_caption</code>, <code>placement</code>.</p>
+
+        <h2 id="media">Media API (<code>/api/v1/media</code>)</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Method &amp; Path</th><th>Auth / Perm</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><code>GET /items</code></td><td><code>media.read</code></td><td>Paginated list ordered by <code>id DESC</code>. Query params: <code>limit</code> (default <code>50</code>, max <code>200</code>), <code>offset</code>.</td></tr>
+              <tr><td><code>POST /items</code></td><td><code>media.write</code></td><td>Multipart upload (<code>file</code>). Magic-byte detection (JPEG/PNG/GIF/WebP), EXIF stripping, max 24 MP, generates <code>480</code>/<code>960</code>/<code>1600</code> variants, checks per-user quota. Returns <code>201</code>.</td></tr>
+              <tr><td><code>DELETE /items/{id}</code></td><td>Uploader or <code>media.manage</code></td><td>Deletes DB row first, then acquires <code>LOCK_EX</code> on <code>.backup.lock</code> before unlinking original and variants. Returns <code>204</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Media item JSON: <code>id</code>, <code>url</code> (<code>/media/&lt;hex&gt;.&lt;ext&gt;</code>), <code>filename</code>, <code>mime</code>, <code>size</code>, <code>width</code>, <code>height</code>, <code>uploader_id</code>, <code>created_at</code>.</p>
+
+        <h2 id="kernel">Kernel &amp; WASM API (<code>/api/v1/kernel</code> &amp; <code>/api/v1/ext</code>)</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Method &amp; Path</th><th>Auth / Perm</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><code>GET /api/v1/kernel/active</code></td><td>Session</td><td>Returns <code>{"active": ["auth", ...]}</code>.</td></tr>
+              <tr><td><code>GET /api/v1/kernel/plugins</code></td><td>Admin (<code>*</code>)</td><td>Lists built-in and installed WASM plugins with capabilities, active state, and <code>load_error</code>.</td></tr>
+              <tr><td><code>PUT /api/v1/kernel/plugins/{id}</code></td><td>Admin (<code>*</code>)</td><td>Body <code>{"enabled": boolean}</code>. Toggles built-ins for next restart, WASM plugins live. Returns <code>409</code> for essential plugins or reverse dependencies.</td></tr>
+              <tr><td><code>GET /api/v1/kernel/plugins/capabilities</code></td><td>Admin (<code>*</code>)</td><td>Reports <code>install_enabled</code> (controlled by <code>OBLIVION_PLUGIN_INSTALL_FROM_ADMIN</code>) and <code>max_plugin_mb</code>.</td></tr>
+              <tr><td><code>POST /api/v1/kernel/plugins/plan</code></td><td>Admin (<code>*</code>) + install enabled</td><td>Stages remote or offline <code>.wpkg</code>, resolves dependency DAG, returns plan ID, warnings, and RAM advisories.</td></tr>
+              <tr><td><code>POST /api/v1/kernel/plugins/install</code></td><td>Admin (<code>*</code>) + install enabled</td><td>Commits a staged plan atomically across 4 phases (see <a href="plugins.html#atomic-updates">Atomic updates</a>).</td></tr>
+              <tr><td><code>DELETE /api/v1/kernel/plugins/{id}</code></td><td>Admin (<code>*</code>) + install enabled</td><td>Uninstalls WASM plugin (supports <code>purge</code> and <code>cascade</code>).</td></tr>
+              <tr><td><code>GET/PUT /api/v1/kernel/plugins/{id}/settings</code></td><td>Admin (<code>*</code>)</td><td>Reads/validates/persists plugin settings in KV key <code>"__settings"</code> against <code>settings_schema</code>.</td></tr>
+              <tr><td><code>GET/POST /api/v1/kernel/catalogs</code></td><td>Admin (<code>*</code>)</td><td>Lists or subscribes (TOFU-pinned) signed <code>catalog.json</code> URLs.</td></tr>
+              <tr><td><code>POST /api/v1/kernel/catalogs/{id}/refresh</code></td><td>Admin (<code>*</code>)</td><td>Re-fetches catalog with ETag, enforces TOFU key, monotonic <code>serial</code>, and expiry.</td></tr>
+              <tr><td><code>DELETE /api/v1/kernel/catalogs/{id}</code></td><td>Admin (<code>*</code>)</td><td>Removes catalog subscription.</td></tr>
+              <tr><td><code>* /api/v1/ext/{id}/*</code></td><td>Session</td><td>Forwards request JSON to an active WASM plugin declaring <code>http.api</code>. Exposes <code>user_id</code> and <code>roles</code> only (never <code>username</code>).</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="public-routes">Public routes</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Path</th><th>Content-Type / Caching</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><code>GET /</code>, <code>GET /?page=N</code></td><td><code>text/html; charset=utf-8</code></td><td>Front page (lead, important, rubric blocks, chronological feed). Page 1 uses singleflight <code>docCache</code>; empty page &gt; end returns <code>404</code>.</td></tr>
+              <tr><td><code>GET /posts/{slug}</code></td><td><code>text/html; charset=utf-8</code></td><td>Published article with JSON-LD metadata and sanitized HTML.</td></tr>
+              <tr><td><code>GET /{slug}</code></td><td><code>text/html; charset=utf-8</code></td><td>Published standalone page (authors are never shown on pages).</td></tr>
+              <tr><td><code>GET /rubric/{slug}</code></td><td><code>text/html; charset=utf-8</code></td><td>Published posts filtered by rubric.</td></tr>
+              <tr><td><code>GET /sitemap.xml</code>, <code>GET /feed.xml</code></td><td>XML</td><td>Generated from <code>base_url</code> and cached via <code>docCache</code>.</td></tr>
+              <tr><td><code>GET /media/{name}</code></td><td><code>image/*</code>, <code>immutable</code></td><td>Matches <code>^[0-9a-f]{32}(?:-(?:480|960|1600))?\.(jpg|png|gif|webp)$</code>. <code>Cache-Control: public, max-age=31536000, immutable</code>, <code>Cross-Origin-Resource-Policy: cross-origin</code>.</td></tr>
+              <tr><td><code>GET /theme/*</code></td><td>CSS / WOFF2</td><td>Bundled theme styles and self-hosted fonts (immutable).</td></tr>
+              <tr><td><code>GET /healthz</code></td><td><code>200 OK</code></td><td>Liveness probe; successful requests are omitted from access logs.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="page-nav">
+          <a href="administration.html">← Administration &amp; RBAC</a>
+          <a href="architecture.html">Architecture &amp; Security →</a>
+        </div>
+        <footer class="site-footer">Oblivion CMS · AGPL-3.0-or-later</footer>
+      </article>
+    </main>
+  </div>
+</body>
+</html>
