@@ -348,33 +348,58 @@ func (p *Plugin) buildFeed(ctx context.Context, st settings, title, link, selfUR
 // or settings bumps Plugin.version, which invalidates everything at once.
 const maxCachedDocs = 128
 
-type docCache struct {
-	mu  sync.Mutex
+type inflightKey struct {
 	ver int64
-	m   map[string][]byte
+	key string
+}
+
+type inflightCall struct {
+	done chan struct{}
+	b    []byte
+	err  error
+}
+
+type docCache struct {
+	mu       sync.Mutex
+	ver      int64
+	m        map[string][]byte
+	inflight map[inflightKey]*inflightCall
 }
 
 func (p *Plugin) cachedDoc(key string, build func() ([]byte, error)) ([]byte, error) {
 	v := p.version.Load() // read before building: a write during the build leaves the entry stale
+	fk := inflightKey{ver: v, key: key}
+
 	p.docs.mu.Lock()
 	if b, ok := p.docs.m[key]; ok && p.docs.ver == v {
 		p.docs.mu.Unlock()
 		return b, nil
 	}
-	p.docs.mu.Unlock()
-	b, err := build()
-	if err != nil {
-		return nil, err
+	if call, ok := p.docs.inflight[fk]; ok {
+		p.docs.mu.Unlock()
+		<-call.done
+		return call.b, call.err
 	}
+	if p.docs.inflight == nil {
+		p.docs.inflight = map[inflightKey]*inflightCall{}
+	}
+	call := &inflightCall{done: make(chan struct{})}
+	p.docs.inflight[fk] = call
+	p.docs.mu.Unlock()
+
+	call.b, call.err = build()
+
 	p.docs.mu.Lock()
-	if v >= p.docs.ver {
+	delete(p.docs.inflight, fk)
+	if call.err == nil && v >= p.docs.ver {
 		if v > p.docs.ver || p.docs.m == nil || len(p.docs.m) >= maxCachedDocs {
 			p.docs.ver, p.docs.m = v, map[string][]byte{}
 		}
-		p.docs.m[key] = b
+		p.docs.m[key] = call.b
 	}
 	p.docs.mu.Unlock()
-	return b, nil
+	close(call.done)
+	return call.b, call.err
 }
 
 type cachedPage struct {

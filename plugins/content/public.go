@@ -663,46 +663,32 @@ func (p *Plugin) buildFrontPageData(ctx context.Context, st settings, ui *tr, lo
 	}
 	d.Rubrics = rubrics
 	if len(rubrics) > 0 {
-		rubByID := make(map[int64]rubricRef, len(rubrics))
+		// Query top 3 published posts per rubric using the (rubric_id, status, published_at DESC)
+		// index instead of numbering the entire archive with ROW_NUMBER().
+		const perRubricSQL = `SELECT i.id, i.slug, i.title, i.lead, i.dek, i.cover_media, i.published_at,
+		                             ?, ?, ?
+		                      FROM content_items i
+		                      WHERE i.rubric_id = ? AND i.kind = 'post' AND i.status = 'published' AND i.id <> ?
+		                      ORDER BY i.published_at DESC, i.id DESC LIMIT 3`
 		for _, rub := range rubrics {
-			rubByID[rub.ID] = rub
-		}
-		rRows, err := p.db.QueryContext(ctx,
-			`SELECT id, slug, title, lead, dek, cover_media, published_at, rubric_id
-			 FROM (
-			   SELECT id, slug, title, lead, dek, cover_media, published_at, rubric_id,
-			          ROW_NUMBER() OVER (PARTITION BY rubric_id ORDER BY published_at DESC, id DESC) AS rn
-			   FROM content_items
-			   WHERE kind = 'post' AND status = 'published' AND rubric_id IS NOT NULL AND id <> ?
-			 ) WHERE rn <= 3
-			 ORDER BY rubric_id, rn`, leadID)
-		if err != nil {
-			return pageData{}, err
-		}
-		grouped := map[int64][]listEntry{}
-		for rRows.Next() {
-			var id, pub, rid int64
-			var slug, title, lead, dek, cover string
-			if err := rRows.Scan(&id, &slug, &title, &lead, &dek, &cover, &pub, &rid); err != nil {
-				rRows.Close()
+			rRows, err := p.db.QueryContext(ctx, perRubricSQL, rub.Slug, rub.Name, rub.Color, rub.ID, leadID)
+			if err != nil {
 				return pageData{}, err
 			}
-			rub := rubByID[rid]
-			e := makeListEntry(id, slug, title, lead, dek, cover, pub, rub.Slug, rub.Name, rub.Color, loc, ui.Lang)
-			if e.CoverMedia != "" {
-				e.CoverHTML = p.coverHTML(ctx, e.CoverMedia, e.Title, false)
-			}
-			grouped[rid] = append(grouped[rid], e)
-		}
-		if err := rRows.Err(); err != nil {
+			list, err := scanListEntries(rRows, loc, ui.Lang)
 			rRows.Close()
-			return pageData{}, err
-		}
-		rRows.Close()
-		for _, rub := range rubrics {
-			if list := grouped[rub.ID]; len(list) > 0 {
-				d.RubricBlocks = append(d.RubricBlocks, rubricBlock{Rubric: rub, Posts: list})
+			if err != nil {
+				return pageData{}, err
 			}
+			if len(list) == 0 {
+				continue
+			}
+			for i := range list {
+				if list[i].CoverMedia != "" {
+					list[i].CoverHTML = p.coverHTML(ctx, list[i].CoverMedia, list[i].Title, false)
+				}
+			}
+			d.RubricBlocks = append(d.RubricBlocks, rubricBlock{Rubric: rub, Posts: list})
 		}
 	}
 

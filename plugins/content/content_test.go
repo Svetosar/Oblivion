@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -963,6 +964,123 @@ func TestDocumentCacheBuildsOncePerVersion(t *testing.T) {
 	_, _ = e.p.cachedDoc("k", build)
 	if n != 2 {
 		t.Fatalf("not rebuilt after a version bump (n=%d)", n)
+	}
+}
+
+func TestDocumentCacheCoalescesConcurrentBuilds(t *testing.T) {
+	e := newEnv(t)
+	var builds atomic.Int64
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	build := func() ([]byte, error) {
+		n := builds.Add(1)
+		once.Do(func() { close(started) })
+		<-release
+		return []byte(fmt.Sprintf("v-%d", n)), nil
+	}
+
+	const n = 50
+	var wg sync.WaitGroup
+	results := make([][]byte, n)
+	errs := make([]error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = e.p.cachedDoc("home", build)
+		}(i)
+	}
+	<-started
+	time.Sleep(25 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	if got := builds.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 build for %d concurrent callers, got %d", n, got)
+	}
+	for i := 0; i < n; i++ {
+		if errs[i] != nil || string(results[i]) != "v-1" {
+			t.Fatalf("caller %d: got %q, err %v", i, results[i], errs[i])
+		}
+	}
+}
+
+func TestDocumentCacheVersionBumpDuringBuild(t *testing.T) {
+	e := newEnv(t)
+	v1Started := make(chan struct{})
+	releaseV1 := make(chan struct{})
+	var calls atomic.Int64
+
+	build := func() ([]byte, error) {
+		n := calls.Add(1)
+		if n == 1 {
+			close(v1Started)
+			<-releaseV1
+			return []byte("stale-v1"), nil
+		}
+		return []byte("fresh-v2"), nil
+	}
+
+	var wg sync.WaitGroup
+	var out1, out2 []byte
+	var err1, err2 error
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		out1, err1 = e.p.cachedDoc("home", build)
+	}()
+	<-v1Started
+
+	// Content changes mid-build; new caller must NOT wait on or receive stale-v1.
+	e.p.version.Add(1)
+	out2, err2 = e.p.cachedDoc("home", build)
+	close(releaseV1)
+	wg.Wait()
+
+	if err1 != nil || string(out1) != "stale-v1" {
+		t.Fatalf("caller 1: got %q, err %v", out1, err1)
+	}
+	if err2 != nil || string(out2) != "fresh-v2" {
+		t.Fatalf("caller 2: got %q, err %v", out2, err2)
+	}
+	// Cache must retain only fresh-v2, never overwritten by stale-v1 completing later.
+	cached, err := e.p.cachedDoc("home", func() ([]byte, error) {
+		return []byte("unexpected-rebuild"), nil
+	})
+	if err != nil || string(cached) != "fresh-v2" {
+		t.Fatalf("cached value after v1 finished: got %q, err %v", cached, err)
+	}
+}
+
+func BenchmarkFrontPageCold10k(b *testing.B) {
+	for _, nRubrics := range []int{1, 10, 50} {
+		b.Run(fmt.Sprintf("rubrics=%d", nRubrics), func(b *testing.B) {
+			p, _ := newBenchEnv(b)
+			ctx := context.Background()
+			for i := 1; i <= nRubrics; i++ {
+				if _, err := p.db.ExecContext(ctx,
+					`INSERT INTO content_rubrics(id, slug, name, color, position) VALUES (?, ?, ?, 'blue', ?)`,
+					i, fmt.Sprintf("r-%d", i), fmt.Sprintf("Рубрика %d", i), i); err != nil {
+					b.Fatal(err)
+				}
+			}
+			if _, err := p.db.ExecContext(ctx, fmt.Sprintf(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 10000)
+				INSERT INTO content_items(kind, slug, title, title_search, body_md, body_html, status, author_id, author_name, created_at, updated_at, published_at, rubric_id, placement)
+				SELECT 'post', 'fp-' || x, 'Новость ' || x, 'новость ' || x, '', '', 'published', 1, 'Author', x, x, x, ((x - 1) %% %d) + 1,
+				       CASE WHEN x = 10000 THEN 1 WHEN x >= 9995 THEN 2 ELSE 0 END FROM n`, nRubrics)); err != nil {
+				b.Fatal(err)
+			}
+			st := p.settings(ctx)
+			ui := &tr{Lang: "ru"}
+			loc := st.location()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, err := p.buildFrontPageData(ctx, st, ui, loc); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 
