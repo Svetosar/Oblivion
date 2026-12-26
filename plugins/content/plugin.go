@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"embed"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -77,10 +78,57 @@ func (p *Plugin) Init(ctx context.Context, h sdk.Host) error {
 	if err := p.backfillDerived(ctx); err != nil {
 		return err
 	}
+	if err := p.backfillTitleSearch(ctx); err != nil {
+		return err
+	}
 	if err := p.registerAPI(); err != nil {
 		return err
 	}
 	return p.registerPublic()
+}
+
+// Backfill in batches so existing databases use the same Unicode case mapping as writes.
+func (p *Plugin) backfillTitleSearch(ctx context.Context) error {
+	for {
+		rows, err := p.db.QueryContext(ctx, `SELECT id, title FROM content_items WHERE title_search IS NULL LIMIT 100`)
+		if err != nil {
+			return err
+		}
+		type row struct {
+			id    int64
+			title string
+		}
+		var batch []row
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.id, &r.title); err != nil {
+				rows.Close()
+				return err
+			}
+			batch = append(batch, r)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		if len(batch) == 0 {
+			return nil
+		}
+		tx, err := p.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		for _, r := range batch {
+			if _, err := tx.ExecContext(ctx, `UPDATE content_items SET title_search=? WHERE id=? AND title_search IS NULL`, strings.ToLower(r.title), r.id); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
 }
 
 // backfillDerived fills lead/og_image for rows saved before they existed

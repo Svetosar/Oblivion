@@ -3,10 +3,20 @@
 package content
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"oblivion/internal/db"
+	"oblivion/internal/plugins"
 )
 
 const rubrics = "/api/v1/content/rubrics"
@@ -256,6 +266,10 @@ func TestSearchIncludesOldArchiveAndPaginates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Simulate startup after migrating an existing archive.
+	if err := e.p.backfillTitleSearch(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	for offset, wantID := range []float64{5001, 5000, 1} {
 		w := e.do(alice, "GET", fmt.Sprintf("/api/v1/content/items?kind=post&q=МАЯК&limit=1&offset=%d", offset), nil)
 		want(t, w, 200)
@@ -265,6 +279,73 @@ func TestSearchIncludesOldArchiveAndPaginates(t *testing.T) {
 		}
 		if len(items) != 1 || items[0]["id"] != wantID {
 			t.Fatalf("offset %d: %v", offset, items)
+		}
+	}
+}
+
+func TestSearchTracksTitleEdits(t *testing.T) {
+	e := newEnv(t)
+	it := e.create(editor, "post", "Старый маяк", "draft", nil)
+	path := fmt.Sprintf("/api/v1/content/items/%d", id(it))
+	want(t, e.putVersioned(editor, path, map[string]any{"title": "Новый ПОРТ", "body_md": "x", "status": "draft"}), 200)
+	for _, tc := range []struct {
+		query string
+		count int
+	}{{"маяк", 0}, {"порт", 1}} {
+		w := e.do(alice, "GET", "/api/v1/content/items?q="+tc.query, nil)
+		want(t, w, 200)
+		var items []map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &items); err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != tc.count {
+			t.Errorf("search %q: got %d results, want %d", tc.query, len(items), tc.count)
+		}
+	}
+}
+
+func newBenchEnv(b *testing.B) (*Plugin, http.Handler) {
+	b.Helper()
+	d, err := db.Open(context.Background(), filepath.Join(b.TempDir(), "b.db"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = d.Close() })
+	p := New()
+	p.now = func() time.Time { return time.Unix(1_800_000_000, 0) }
+	acc := &fakeAccounts{logins: map[string]bool{"admin": true}}
+	m := plugins.New(slog.New(slog.NewTextHandler(io.Discard, nil)), d)
+	m.Register(fakeIdentity{})
+	m.Register(acc)
+	m.Register(p)
+	if err := m.Start(context.Background()); err != nil {
+		b.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/api/", m.APIHandler())
+	mux.Handle("/", m.PublicHandler())
+	return p, m.IdentityMiddleware(mux)
+}
+
+func BenchmarkSearchArchive10k(b *testing.B) {
+	p, h := newBenchEnv(b)
+	_, err := p.db.Exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 10000)
+		INSERT INTO content_items(kind, slug, title, title_search, body_md, body_html, status, author_id, author_name, created_at, updated_at, published_at)
+		SELECT 'post', 'bench-' || x,
+		       CASE WHEN x IN (1, 5000, 5001, 10000) THEN 'Архивный Маяк' ELSE 'Обычная городская новость' END,
+		       CASE WHEN x IN (1, 5000, 5001, 10000) THEN 'архивный маяк' ELSE 'обычная городская новость' END,
+		       '', '', 'published', 1, 'Author', x, x, x FROM n`)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		req := httptest.NewRequest("GET", "/api/v1/content/items?kind=post&q=%D0%9C%D0%90%D0%AF%D0%9A&limit=50&offset=0", nil)
+		req.Header.Set("X-Test-User", alice)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != 200 {
+			b.Fatalf("status %d: %s", w.Code, w.Body.String())
 		}
 	}
 }

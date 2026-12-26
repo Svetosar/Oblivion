@@ -182,22 +182,19 @@ func (p *Plugin) handleList(w http.ResponseWriter, r *http.Request) {
 	if v, err := strconv.Atoi(q.Get("offset")); err == nil && v > 0 {
 		offset = v
 	}
-	querySuffix := " LIMIT ? OFFSET ?"
-	if search == "" {
-		args = append(args, limit, offset)
-	} else {
-		querySuffix = ""
+	if search != "" {
+		where = append(where, "instr(title_search, ?) > 0")
+		args = append(args, strings.ToLower(search))
 	}
+	args = append(args, limit, offset)
 	rows, err := p.db.QueryContext(r.Context(),
 		`SELECT id, kind, slug, title, status, author_id, author_name, created_at, updated_at, published_at, rubric_id, placement
-		 FROM content_items WHERE `+strings.Join(where, " AND ")+` ORDER BY updated_at DESC, id DESC`+querySuffix, args...)
+		 FROM content_items WHERE `+strings.Join(where, " AND ")+` ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		p.internalErr(w, "list items", err)
 		return
 	}
 	defer rows.Close()
-	needle := strings.ToLower(search)
-	skipped := 0
 	out := []itemView{}
 	for rows.Next() {
 		var it itemView
@@ -206,13 +203,6 @@ func (p *Plugin) handleList(w http.ResponseWriter, r *http.Request) {
 			p.internalErr(w, "scan item", err)
 			return
 		}
-		if needle != "" && !strings.Contains(strings.ToLower(it.Title), needle) {
-			continue
-		}
-		if needle != "" && skipped < offset {
-			skipped++
-			continue
-		}
 		if pub.Valid {
 			it.PublishedAt = &pub.Int64
 		}
@@ -220,9 +210,6 @@ func (p *Plugin) handleList(w http.ResponseWriter, r *http.Request) {
 			it.RubricID = &rubric.Int64
 		}
 		out = append(out, it)
-		if needle != "" && len(out) >= limit {
-			break
-		}
 	}
 	if err := rows.Err(); err != nil {
 		p.internalErr(w, "list items", err)
@@ -442,10 +429,10 @@ func (p *Plugin) handleCreate(w http.ResponseWriter, r *http.Request) {
 		defer p.version.Add(1)
 		res, err := p.db.ExecContext(r.Context(),
 			`INSERT INTO content_items(kind, slug, title, body_md, body_html, lead, og_image, derived, status, author_id, author_name, byline, created_at, updated_at, published_at,
-			                          rubric_id, dek, cover_media, cover_caption, placement)
-			 VALUES (?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			                          rubric_id, dek, cover_media, cover_caption, placement, title_search)
+			 VALUES (?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			in.Kind, slug, in.Title, in.BodyMD, html, lead, og, in.Status, pr.UserID, pr.Username, in.Byline, now, now, pub,
-			in.RubricID, in.Dek, in.CoverMedia, in.CoverCaption, in.Placement)
+			in.RubricID, in.Dek, in.CoverMedia, in.CoverCaption, in.Placement, strings.ToLower(in.Title))
 		if err != nil {
 			return 0, err
 		}
@@ -566,10 +553,10 @@ func (p *Plugin) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	// same version cannot both pass, whatever happens between load and here.
 	res, err := p.db.ExecContext(r.Context(),
 		`UPDATE content_items SET slug=?, title=?, body_md=?, body_html=?, lead=?, og_image=?, derived=1, status=?, byline=?, updated_at=?, published_at=?, version=version+1,
-		        rubric_id=?, dek=?, cover_media=?, cover_caption=?, placement=?
+		        rubric_id=?, dek=?, cover_media=?, cover_caption=?, placement=?, title_search=?
 		 WHERE id=? AND version=?`,
 		slug, in.Title, in.BodyMD, html, lead, og, in.Status, in.Byline, now, pub,
-		in.RubricID, in.Dek, in.CoverMedia, in.CoverCaption, in.Placement, id, in.Version)
+		in.RubricID, in.Dek, in.CoverMedia, in.CoverCaption, in.Placement, strings.ToLower(in.Title), id, in.Version)
 	p.version.Add(1) // before answering, so the next request cannot see a stale document
 	if sdk.IsUniqueViolation(err) {
 		sdk.WriteError(w, http.StatusConflict, "slug already in use")
