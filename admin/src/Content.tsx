@@ -701,8 +701,8 @@ export function ContentEditor({ me, idOrNew, query, onKind, mediaActive = true }
               <>
                 <label>
                   Автор на сайте
-                  <input value={byline} onChange={(e) => setByline(e.target.value)} readOnly={saving} pattern="[A-Za-z0-9][A-Za-z0-9 ._\-]{1,31}" maxLength={32} placeholder="Marina K." autoComplete="off" />
-                  <span className="help">Латиница, цифры, пробел, точка. Пусто: автор не показывается</span>
+                  <input value={byline} onChange={(e) => setByline(e.target.value)} readOnly={saving} maxLength={32} placeholder="Иван Петров" autoComplete="off" />
+                  <span className="help">Буквы (кириллица или латиница), цифры, пробел, точка. Не может совпадать с логином. Пусто: автор не показывается</span>
                 </label>
                 {mediaActive && (
                   <div className="cover-box">

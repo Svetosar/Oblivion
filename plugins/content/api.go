@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"oblivion/sdk"
@@ -329,10 +330,32 @@ func (p *Plugin) checkNewspaper(w http.ResponseWriter, r *http.Request, pr *sdk.
 	return true
 }
 
-// A nickname: Latin letters, digits, space and . _ - , 2 to 32 characters. No
-// Cyrillic, like logins and passwords: look-alike letters are the easiest way to
-// smuggle a login into a nickname.
-var bylineRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{1,31}$`)
+// validByline checks public author nicknames: 2–32 Unicode characters starting
+// with a letter or ASCII digit, followed by letters, ASCII digits, space, . _ -.
+// Homoglyph collisions with logins are enforced by auth.NameTaken.
+func validByline(s string) bool {
+	if !utf8.ValidString(s) || strings.TrimSpace(s) != s {
+		return false
+	}
+	n := utf8.RuneCountInString(s)
+	if n < 2 || n > 32 {
+		return false
+	}
+	for i, r := range s {
+		isLetter := unicode.IsLetter(r)
+		isDigit := r >= '0' && r <= '9'
+		if i == 0 {
+			if !isLetter && !isDigit {
+				return false
+			}
+			continue
+		}
+		if !isLetter && !isDigit && r != ' ' && r != '.' && r != '_' && r != '-' {
+			return false
+		}
+	}
+	return true
+}
 
 // checkByline validates the nickname and refuses anything that equals or contains
 // a login. It answers for the client and reports whether the save may go on.
@@ -341,8 +364,8 @@ func (p *Plugin) checkByline(w http.ResponseWriter, r *http.Request, byline stri
 	if byline == "" {
 		return true
 	}
-	if !bylineRe.MatchString(byline) || strings.TrimSpace(byline) != byline {
-		sdk.WriteError(w, http.StatusBadRequest, "nickname: 2-32 characters, Latin letters, digits, space . _ - ; it must start with a letter or digit")
+	if !validByline(byline) {
+		sdk.WriteError(w, http.StatusBadRequest, "nickname: 2-32 characters, letters, digits, space . _ - ; it must start with a letter or digit")
 		return false
 	}
 	taken, err := p.acc.NameTaken(r.Context(), byline)

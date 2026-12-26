@@ -68,16 +68,15 @@ func TestWithoutBylineNobodyIsNamed(t *testing.T) {
 func TestBylineFormat(t *testing.T) {
 	e := newEnv(t)
 	bad := []string{
-		"Иван",                  // Cyrillic is not allowed, in nicknames as in logins
-		"Ivan Иванов",           //
 		"<b>x</b>",              //
 		"a",                     // too short
 		strings.Repeat("a", 33), // too long
+		strings.Repeat("я", 33), // too long (runes)
 		" Marina",               // leading space
 		".Marina",               // must start with a letter or digit
 		"a@b.c",                 //
 		"Marina🐴",               //
-		"Ma rina",               // no-break space
+		"Ma\u00a0rina",          // no-break space
 		"Marina\nK",             //
 	}
 	for _, b := range bad {
@@ -86,7 +85,7 @@ func TestBylineFormat(t *testing.T) {
 			t.Errorf("byline %q: status %d, want 400: %s", b, w.Code, w.Body.String())
 		}
 	}
-	for _, g := range []string{"", "ab", "Marina K.", "John_Doe-7", "Mr. X 2nd", strings.Repeat("a", 32)} {
+	for _, g := range []string{"", "ab", "Иван Петров", "Мария К.", "Marina K.", "John_Doe-7", "Mr. X 2nd", strings.Repeat("я", 32)} {
 		w := e.do(editor, "POST", "/api/v1/content/items", map[string]any{"kind": "post", "title": "T", "body_md": "x", "status": "draft", "byline": g})
 		if w.Code != 201 {
 			t.Errorf("byline %q: status %d, want 201: %s", g, w.Code, w.Body.String())

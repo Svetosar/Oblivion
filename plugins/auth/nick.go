@@ -62,8 +62,13 @@ func (p *Plugin) skeletons(ctx context.Context) ([]string, error) {
 }
 
 var (
-	confusables = strings.NewReplacer("0", "o", "1", "l", "3", "e", "4", "a", "5", "s", "7", "t", "8", "b", "i", "l")
-	ligatures   = strings.NewReplacer("rn", "m", "vv", "w")
+	confusables = strings.NewReplacer(
+		"0", "o", "1", "l", "3", "e", "4", "a", "5", "s", "7", "t", "8", "b", "i", "l",
+		// Cyrillic look-alikes so homoglyphs cannot disguise a Latin login name.
+		"а", "a", "в", "b", "е", "e", "ё", "e", "к", "k", "м", "m", "н", "h",
+		"о", "o", "р", "p", "с", "c", "т", "t", "у", "y", "х", "x", "і", "l", "ї", "l",
+	)
+	ligatures = strings.NewReplacer("rn", "m", "vv", "w")
 )
 
 func isSeparator(r rune) bool { return r == ' ' || r == '.' || r == '_' || r == '-' }

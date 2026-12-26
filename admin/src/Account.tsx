@@ -51,12 +51,11 @@ export function Account({ me, onMeUpdate }: { me: Me; onMeUpdate?: (next: Me) =>
           <input
             value={byline}
             onChange={(e) => setByline(e.target.value)}
-            pattern="[A-Za-z0-9][A-Za-z0-9 ._\-]{1,31}"
             maxLength={32}
-            placeholder="Marina K."
+            placeholder="Иван Петров"
             autoComplete="off"
           />
-          <span className="help">Латиница, цифры, пробел, точка, 2–32 символа. Не может совпадать с логином. Подставляется в новые материалы</span>
+          <span className="help">Буквы (кириллица или латиница), цифры, пробел, точка, 2–32 символа. Не может совпадать с логином. Подставляется в новые материалы</span>
         </label>
         {bylineErr && (
           <div className="err-box" role="alert" style={{ marginTop: 16 }}>

@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"oblivion/sdk"
 )
@@ -26,8 +28,33 @@ const (
 
 var (
 	usernameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{3,32}$`)
-	bylineRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{1,31}$`)
 )
+
+// validByline checks public author nicknames: 2–32 Unicode characters starting
+// with a letter or ASCII digit, followed by letters, ASCII digits, space, . _ -.
+func validByline(s string) bool {
+	if !utf8.ValidString(s) || strings.TrimSpace(s) != s {
+		return false
+	}
+	n := utf8.RuneCountInString(s)
+	if n < 2 || n > 32 {
+		return false
+	}
+	for i, r := range s {
+		isLetter := unicode.IsLetter(r)
+		isDigit := r >= '0' && r <= '9'
+		if i == 0 {
+			if !isLetter && !isDigit {
+				return false
+			}
+			continue
+		}
+		if !isLetter && !isDigit && r != ' ' && r != '.' && r != '_' && r != '-' {
+			return false
+		}
+	}
+	return true
+}
 
 type userView struct {
 	ID        int64  `json:"id"`
@@ -431,8 +458,8 @@ func (p *Plugin) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.DefaultByline != "" {
-		if !bylineRe.MatchString(in.DefaultByline) || strings.TrimSpace(in.DefaultByline) != in.DefaultByline {
-			writeErr(w, http.StatusBadRequest, "nickname: 2-32 characters, Latin letters, digits, space . _ - ; it must start with a letter or digit")
+		if !validByline(in.DefaultByline) {
+			writeErr(w, http.StatusBadRequest, "nickname: 2-32 characters, letters, digits, space . _ - ; it must start with a letter or digit")
 			return
 		}
 		taken, err := p.NameTaken(r.Context(), in.DefaultByline)

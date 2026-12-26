@@ -238,25 +238,27 @@ func TestProfileDefaultByline(t *testing.T) {
 	want(t, c.do("PUT", "/profile", map[string]string{"default_byline": "Marina K."}), 403)
 	c.csrf = savedCSRF
 
-	// Reject bad format and login-matching nicknames.
-	for _, bad := range []string{"Иван", "a", strings.Repeat("a", 33), " Marina", "admin", "a.d.m.i.n", "Alice"} {
+	// Reject bad format and login-matching nicknames (including Cyrillic homoglyphs).
+	for _, bad := range []string{"a", strings.Repeat("я", 33), " Marina", "admin", "аdmin", "a.d.m.i.n", "Alice"} {
 		if w := c.do("PUT", "/profile", map[string]string{"default_byline": bad}); w.Code != 400 {
 			t.Errorf("default_byline %q: status %d, want 400: %s", bad, w.Code, w.Body)
 		}
 	}
 
-	// Valid nickname saves and reflects in /me; empty string clears it.
-	w := c.do("PUT", "/profile", map[string]string{"default_byline": "Marina K."})
-	want(t, w, 200)
-	if got := decodeBody(t, w)["default_byline"]; got != "Marina K." {
-		t.Fatalf("profile response: %v", got)
-	}
-	me := decodeBody(t, c.do("GET", "/me", nil))["user"].(map[string]any)
-	if me["default_byline"] != "Marina K." {
-		t.Fatalf("/me after update: %v", me)
+	// Valid Unicode nickname saves and reflects in /me; empty string clears it.
+	for _, okNick := range []string{"Иван Петров", "Marina K."} {
+		w := c.do("PUT", "/profile", map[string]string{"default_byline": okNick})
+		want(t, w, 200)
+		if got := decodeBody(t, w)["default_byline"]; got != okNick {
+			t.Fatalf("profile response for %q: %v", okNick, got)
+		}
+		me := decodeBody(t, c.do("GET", "/me", nil))["user"].(map[string]any)
+		if me["default_byline"] != okNick {
+			t.Fatalf("/me after update for %q: %v", okNick, me)
+		}
 	}
 	want(t, c.do("PUT", "/profile", map[string]string{"default_byline": ""}), 200)
-	me = decodeBody(t, c.do("GET", "/me", nil))["user"].(map[string]any)
+	me := decodeBody(t, c.do("GET", "/me", nil))["user"].(map[string]any)
 	if me["default_byline"] != "" {
 		t.Fatalf("/me after clear: %v", me)
 	}

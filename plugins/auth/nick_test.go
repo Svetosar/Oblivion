@@ -22,6 +22,7 @@ func TestNickCollidesWithLogins(t *testing.T) {
 		"admin", "ADMIN", "Admin", // case
 		"a.d.m.i.n", "a_d-m i n", "a d m i n", // separators
 		"adm1n", "admln", "4dmin", // digits and letters that look alike
+		"аdmin", "аdmіn", "аdміn", // Cyrillic homoglyphs disguised as Latin login
 		"adrnin",                // r+n looks like m
 		"Ivan admin", "admin K", // the login as a word
 		"xx-admin-yy", "i.admin", // ... with separators
@@ -30,7 +31,7 @@ func TestNickCollidesWithLogins(t *testing.T) {
 		"bob", "b0b", "Bob K.", "b o b",
 	}
 	free := []string{
-		"Ivan", "Marina K.", "writer-7", "Joanne",
+		"Ivan", "Иван Петров", "Мария К.", "Marina K.", "writer-7", "Joanne",
 		"adm", "dmin", // pieces are not logins
 		"Bobby", "Bobcat", // a short login (3) is matched as a whole or as a word only
 		"alic", "mal",

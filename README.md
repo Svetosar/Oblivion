@@ -78,8 +78,8 @@ Accounts and backups are then managed with the helper, or by one-shot containers
 
 1. Settings: set `base_url` to the public address, for example `https://example.com` (no path).
    Without it the sitemap, feed and canonical links are not correct.
-2. Write a post. The field "Author" is the public nickname: Latin letters, digits, space and `. _ -`, 2 to 32 characters.
-   It can never equal or contain the login of any account, so logins are not published.
+2. Write a post. The field "Author" is the public nickname: letters (including Cyrillic and Latin), digits, space and `. _ -`, 2 to 32 characters.
+   It can never equal or contain the login of any account (including look-alike homoglyphs), so logins are not published.
 3. Passwords: printable ASCII only (no Cyrillic), at least 15 characters. The rule is applied when a password is set.
 
 ## Configuration (environment)
