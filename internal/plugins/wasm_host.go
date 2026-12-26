@@ -94,13 +94,16 @@ func (m *Manager) handleExtAPI(w http.ResponseWriter, r *http.Request) {
 	h.ServeHTTP(w, r)
 }
 
-// LoadWASM compiles and activates a WASM plugin dynamically without restarting
-// the server. If a WASM plugin with the same ID is already loaded, it is
-// replaced atomically after the new sandbox compiles cleanly.
-func (m *Manager) LoadWASM(ctx context.Context, mf wasmplug.Manifest, wasmBytes []byte) error {
+type preparedWASM struct {
+	mf      wasmplug.Manifest
+	sb      *wasmplug.Sandbox
+	handler http.Handler
+}
+
+func (m *Manager) compileWASM(ctx context.Context, mf wasmplug.Manifest, wasmBytes []byte) (*preparedWASM, error) {
 	for _, p := range m.registered {
 		if p.Manifest().ID == mf.ID {
-			return fmt.Errorf("plugin id %q collides with built-in plugin", mf.ID)
+			return nil, fmt.Errorf("plugin id %q collides with built-in plugin", mf.ID)
 		}
 	}
 	br := &wasmBridge{
@@ -111,21 +114,8 @@ func (m *Manager) LoadWASM(ctx context.Context, mf wasmplug.Manifest, wasmBytes 
 	}
 	sb, err := wasmplug.NewSandbox(ctx, mf, wasmBytes, br)
 	if err != nil {
-		return err
+		return nil, err
 	}
-
-	capsJSON, _ := json.Marshal(mf.Capabilities)
-	if _, err := m.db.ExecContext(ctx,
-		`INSERT INTO plugins(id, enabled, granted_caps) VALUES (?,1,?)
-		 ON CONFLICT(id) DO UPDATE SET granted_caps = excluded.granted_caps`,
-		mf.ID, string(capsJSON)); err != nil {
-		_ = sb.Close(ctx)
-		return fmt.Errorf("register wasm plugin in db: %w", err)
-	}
-
-	// Unload previous instance (if reloading) after DB registration succeeds.
-	_ = m.UnloadWASM(ctx, mf.ID)
-
 	var handler http.Handler
 	if mf.HasCapability("http.api") {
 		prefix := "/api/v1/ext/" + mf.ID
@@ -183,6 +173,12 @@ func (m *Manager) LoadWASM(ctx context.Context, mf wasmplug.Manifest, wasmBytes 
 			_, _ = w.Write(out)
 		})
 	}
+	return &preparedWASM{mf: mf, sb: sb, handler: handler}, nil
+}
+
+func (m *Manager) activateWASM(ctx context.Context, pw *preparedWASM) {
+	mf, sb := pw.mf, pw.sb
+	_ = m.UnloadWASM(ctx, mf.ID)
 
 	if mf.HasCapability("hooks") {
 		for _, h := range mf.Hooks {
@@ -219,10 +215,30 @@ func (m *Manager) LoadWASM(ctx context.Context, mf wasmplug.Manifest, wasmBytes 
 	m.extMu.Lock()
 	m.wasmPlugins[mf.ID] = sb
 	m.wasmManifests[mf.ID] = mf
-	if handler != nil {
-		m.extHandlers[mf.ID] = handler
+	if pw.handler != nil {
+		m.extHandlers[mf.ID] = pw.handler
 	}
+	delete(m.wasmErrors, mf.ID)
 	m.extMu.Unlock()
+}
+
+// LoadWASM compiles and activates a WASM plugin dynamically without restarting
+// the server. If a WASM plugin with the same ID is already loaded, it is
+// replaced atomically after the new sandbox compiles cleanly.
+func (m *Manager) LoadWASM(ctx context.Context, mf wasmplug.Manifest, wasmBytes []byte) error {
+	pw, err := m.compileWASM(ctx, mf, wasmBytes)
+	if err != nil {
+		return err
+	}
+	capsJSON, _ := json.Marshal(mf.Capabilities)
+	if _, err := m.db.ExecContext(ctx,
+		`INSERT INTO plugins(id, enabled, granted_caps) VALUES (?,1,?)
+		 ON CONFLICT(id) DO UPDATE SET granted_caps = excluded.granted_caps`,
+		mf.ID, string(capsJSON)); err != nil {
+		_ = pw.sb.Close(ctx)
+		return fmt.Errorf("register wasm plugin in db: %w", err)
+	}
+	m.activateWASM(ctx, pw)
 	return nil
 }
 

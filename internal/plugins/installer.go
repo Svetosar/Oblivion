@@ -519,7 +519,11 @@ func (m *Manager) storeStagingPlan(planID string, userID int64, rootID, stageDir
 	}, nil
 }
 
-// CommitPlan installs all staged packages in topological order with atomic swap and rollback.
+// CommitPlan installs all staged packages atomically across four phases:
+// 1. Verify integrity, compile every WASM sandbox, and write versioned directories.
+// 2. Switch all installed_plugins rows in a single SQLite transaction.
+// 3. Activate the prepared sandboxes in memory.
+// 4. Clean up superseded versioned directories (also reconciled on startup).
 func (m *Manager) CommitPlan(ctx context.Context, userID int64, planID string) ([]PlanNode, error) {
 	m.planMu.Lock()
 	sp, ok := m.plans[planID]
@@ -536,10 +540,36 @@ func (m *Manager) CommitPlan(ctx context.Context, userID int64, planID string) (
 	}
 	defer os.RemoveAll(sp.Dir)
 
+	pDir := m.pluginsDir()
+	if err := os.MkdirAll(pDir, 0o700); err != nil {
+		return nil, err
+	}
+
+	type stagedInstall struct {
+		node     PlanNode
+		mf       wasmplug.Manifest
+		mfRaw    []byte
+		absDir   string
+		relPath  string
+		prepared *preparedWASM
+	}
+
+	staged := make([]stagedInstall, 0, len(sp.Nodes))
+	rollbackStaged := func() {
+		for _, s := range staged {
+			if s.prepared != nil && s.prepared.sb != nil {
+				_ = s.prepared.sb.Close(ctx)
+			}
+			_ = os.RemoveAll(s.absDir)
+		}
+	}
+
+	// Phase 1: Validate, compile, and durably stage all packages into versioned dirs.
 	for _, node := range sp.Nodes {
 		stagedFile := filepath.Join(sp.Dir, node.ID+".wpkg")
 		raw, err := os.ReadFile(stagedFile)
 		if err != nil {
+			rollbackStaged()
 			return nil, fmt.Errorf("read staged %s: %w", node.ID, err)
 		}
 		pkg, err := wpkg.Open(bytes.NewReader(raw), wpkg.OpenOptions{
@@ -547,91 +577,117 @@ func (m *Manager) CommitPlan(ctx context.Context, userID int64, planID string) (
 			RequireSignature: node.Signed,
 		})
 		if err != nil {
+			rollbackStaged()
 			return nil, err
 		}
 		if pkg.ContentSHA256 != node.ContentSHA256 {
+			rollbackStaged()
 			return nil, fmt.Errorf("integrity mismatch for staged %s", node.ID)
 		}
 		mf, err := wasmplug.ParseManifest(pkg.ManifestRaw)
 		if err != nil {
+			rollbackStaged()
 			return nil, err
 		}
 
-		if err := m.installOneWASM(ctx, node, mf, pkg.ManifestRaw, pkg.WASM, raw); err != nil {
+		// Compile & verify in wazero BEFORE mutating DB or removing previous version.
+		pw, err := m.compileWASM(ctx, mf, pkg.WASM)
+		if err != nil {
+			rollbackStaged()
+			return nil, fmt.Errorf("activate %s (rolled back): %w", node.ID, err)
+		}
+
+		absDir, relPath, err := versionedDir(pDir, node.ID, node.ContentSHA256)
+		if err != nil {
+			_ = pw.sb.Close(ctx)
+			rollbackStaged()
 			return nil, err
 		}
+		if err := writeFileDurable(filepath.Join(absDir, "plugin.wpkg"), raw); err != nil {
+			_ = pw.sb.Close(ctx)
+			_ = os.RemoveAll(absDir)
+			rollbackStaged()
+			return nil, err
+		}
+
+		staged = append(staged, stagedInstall{
+			node:     node,
+			mf:       mf,
+			mfRaw:    pkg.ManifestRaw,
+			absDir:   absDir,
+			relPath:  relPath,
+			prepared: pw,
+		})
+	}
+
+	// Capture old versioned directories so we can clean them after commit.
+	oldDirs := make([]string, 0, len(staged))
+	for _, s := range staged {
+		var oldRel string
+		if err := m.db.QueryRowContext(ctx, `SELECT wpkg_path FROM installed_plugins WHERE id = ?`, s.node.ID).Scan(&oldRel); err == nil && oldRel != "" {
+			oldAbs := filepath.Dir(filepath.Clean(filepath.Join(pDir, oldRel)))
+			if oldAbs != s.absDir && strings.HasPrefix(oldAbs, pDir+string(filepath.Separator)) {
+				oldDirs = append(oldDirs, oldAbs)
+			}
+		}
+	}
+
+	// Phase 2: Switch ALL packages in a single SQLite transaction.
+	tx, err := m.db.BeginTx(ctx, nil)
+	if err != nil {
+		rollbackStaged()
+		return nil, err
+	}
+	for _, s := range staged {
+		capsJSON, _ := json.Marshal(s.mf.Capabilities)
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO plugins(id, enabled, granted_caps) VALUES (?, 1, ?)
+			ON CONFLICT(id) DO UPDATE SET granted_caps = excluded.granted_caps`,
+			s.node.ID, string(capsJSON)); err != nil {
+			_ = tx.Rollback()
+			rollbackStaged()
+			return nil, fmt.Errorf("register wasm plugin %s: %w", s.node.ID, err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO installed_plugins(id, version, source, pubkey, content_sha256, wpkg_path, manifest_json, installed_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'), strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+			ON CONFLICT(id) DO UPDATE SET
+				version        = excluded.version,
+				source         = excluded.source,
+				pubkey         = excluded.pubkey,
+				content_sha256 = excluded.content_sha256,
+				wpkg_path      = excluded.wpkg_path,
+				manifest_json  = excluded.manifest_json,
+				updated_at     = strftime('%Y-%m-%dT%H:%M:%SZ','now')`,
+			s.node.ID, s.node.Version, s.node.Source, s.node.PubKey, s.node.ContentSHA256, s.relPath, string(s.mfRaw)); err != nil {
+			_ = tx.Rollback()
+			rollbackStaged()
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		rollbackStaged()
+		return nil, err
+	}
+
+	// Phase 3: Activate prepared sandboxes in memory.
+	for _, s := range staged {
+		m.activateWASM(ctx, s.prepared)
 		m.log.Info("audit: plugin installed",
-			"plugin", node.ID, "version", node.Version, "source", node.Source,
-			"pubkey", node.PubKey, "content_sha256", node.ContentSHA256, "user_id", userID)
-	}
-	return sp.Nodes, nil
-}
-
-func (m *Manager) installOneWASM(ctx context.Context, node PlanNode, mf wasmplug.Manifest, mfRaw, wasmBytes, wpkgRaw []byte) error {
-	pDir := m.pluginsDir()
-	if err := os.MkdirAll(pDir, 0o700); err != nil {
-		return err
-	}
-	newDir := filepath.Join(pDir, node.ID+".new")
-	finalDir := filepath.Join(pDir, node.ID)
-	oldDir := filepath.Join(pDir, node.ID+".old")
-	_ = os.RemoveAll(newDir)
-	_ = os.RemoveAll(oldDir)
-
-	if err := os.MkdirAll(newDir, 0o700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(newDir, "plugin.wpkg"), wpkgRaw, 0o600); err != nil {
-		_ = os.RemoveAll(newDir)
-		return err
+			"plugin", s.node.ID, "version", s.node.Version, "source", s.node.Source,
+			"pubkey", s.node.PubKey, "content_sha256", s.node.ContentSHA256, "user_id", userID)
 	}
 
-	// Compile & activate in wazero BEFORE replacing the on-disk previous version.
-	if err := m.LoadWASM(ctx, mf, wasmBytes); err != nil {
-		_ = os.RemoveAll(newDir)
-		return fmt.Errorf("activate %s (rolled back): %w", node.ID, err)
-	}
-
-	hadOld := false
-	if _, err := os.Stat(finalDir); err == nil {
-		if err := os.Rename(finalDir, oldDir); err != nil {
-			_ = os.RemoveAll(newDir)
-			return err
+	// Phase 4: Best-effort cleanup of superseded directories.
+	for _, oldDir := range oldDirs {
+		// Never delete the plugin root itself (e.g. legacy non-versioned layout <id>/plugin.wpkg).
+		if filepath.Dir(oldDir) == pDir {
+			_ = os.Remove(filepath.Join(oldDir, "plugin.wpkg"))
+			continue
 		}
-		hadOld = true
-	}
-	if err := os.Rename(newDir, finalDir); err != nil {
-		if hadOld {
-			_ = os.Rename(oldDir, finalDir)
-		}
-		_ = os.RemoveAll(newDir)
-		return err
-	}
-	if hadOld {
 		_ = os.RemoveAll(oldDir)
 	}
-
-	relPath := filepath.Join(node.ID, "plugin.wpkg")
-	if _, err := m.db.ExecContext(ctx, `
-		INSERT INTO installed_plugins(id, version, source, pubkey, content_sha256, wpkg_path, manifest_json, installed_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'), strftime('%Y-%m-%dT%H:%M:%SZ','now'))
-		ON CONFLICT(id) DO UPDATE SET
-			version        = excluded.version,
-			source         = excluded.source,
-			pubkey         = excluded.pubkey,
-			content_sha256 = excluded.content_sha256,
-			wpkg_path      = excluded.wpkg_path,
-			manifest_json  = excluded.manifest_json,
-			updated_at     = strftime('%Y-%m-%dT%H:%M:%SZ','now')`,
-		node.ID, node.Version, node.Source, node.PubKey, node.ContentSHA256, relPath, string(mfRaw),
-	); err != nil {
-		return err
-	}
-
-	m.extMu.Lock()
-	delete(m.wasmErrors, node.ID)
-	m.extMu.Unlock()
-	return nil
+	return sp.Nodes, nil
 }
 
 // RemovePlugin uninstalls a WASM plugin (and dependents if cascade=true).
@@ -719,6 +775,7 @@ func (m *Manager) LoadInstalledWASM(ctx context.Context) {
 	if m.dataDir == "" {
 		return
 	}
+	m.reconcileWASMDirs(ctx)
 	rows, err := m.db.QueryContext(ctx, `
 		SELECT ip.id, ip.pubkey, ip.content_sha256, ip.wpkg_path, ip.manifest_json, p.enabled
 		FROM installed_plugins ip

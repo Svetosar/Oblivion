@@ -161,7 +161,11 @@ func TestBootIntegrityIsolationAndCatalogs(t *testing.T) {
 	}
 
 	// Tamper the on-disk .wpkg file; LoadInstalledWASM must isolate it without panicking/stopping.
-	wpkgFile := filepath.Join(dir, "plugins", "signed_pkg", "plugin.wpkg")
+	var relPath string
+	if err := m.db.QueryRowContext(ctx, `SELECT wpkg_path FROM installed_plugins WHERE id = 'signed_pkg'`).Scan(&relPath); err != nil {
+		t.Fatal(err)
+	}
+	wpkgFile := filepath.Join(dir, "plugins", relPath)
 	if err := os.WriteFile(wpkgFile, []byte("corrupted"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -225,6 +229,110 @@ func TestBootIntegrityIsolationAndCatalogs(t *testing.T) {
 	}, priv)
 	if _, err := m.RefreshCatalog(ctx, "comm"); err == nil {
 		t.Fatal("expected serial rollback to be rejected")
+	}
+}
+
+func TestAtomicMultiPackageRollbackAndRecovery(t *testing.T) {
+	m, dir := newInstallerTestMgr(t)
+	ctx := context.Background()
+	echo := buildEchoWasm()
+
+	// Install initial v1.0.0 of pkg_a and pkg_b.
+	rawA1 := makeWPKGBytes(t, "pkg_a", "1.0.0", nil, echo)
+	rawB1 := makeWPKGBytes(t, "pkg_b", "1.0.0", nil, echo)
+	for _, raw := range [][]byte{rawA1, rawB1} {
+		plan, err := m.PlanOffline(ctx, 1, bytes.NewReader(raw), ResolveOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.CommitPlan(ctx, 1, plan.PlanID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var pathA1, pathB1 string
+	if err := m.db.QueryRowContext(ctx, `SELECT wpkg_path FROM installed_plugins WHERE id = 'pkg_a'`).Scan(&pathA1); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.db.QueryRowContext(ctx, `SELECT wpkg_path FROM installed_plugins WHERE id = 'pkg_b'`).Scan(&pathB1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a 2-package plan where pkg_a is valid v2.0.0 and pkg_b has invalid WASM.
+	rawA2 := makeWPKGBytes(t, "pkg_a", "2.0.0", nil, echo)
+	badWasm := []byte{0x00, 'a', 's', 'm', 0xff, 0xff, 0xff, 0xff}
+	rawB2Bad := makeWPKGBytes(t, "pkg_b", "2.0.0", nil, badWasm)
+
+	stageDir := filepath.Join(m.stagingRoot(), "atomic-fail")
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "pkg_a.wpkg"), rawA2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "pkg_b.wpkg"), rawB2Bad, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pkgA2, err := wpkg.Open(bytes.NewReader(rawA2), wpkg.OpenOptions{MaxPayloadBytes: 32 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkgB2, err := wpkg.Open(bytes.NewReader(rawB2Bad), wpkg.OpenOptions{MaxPayloadBytes: 32 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.storeStagingPlan("atomic-fail", 1, "pkg_b", stageDir, &ResolveResult{
+		Order: []PlanNode{
+			{ID: "pkg_a", Version: "2.0.0", Source: "offline", ContentSHA256: pkgA2.ContentSHA256},
+			{ID: "pkg_b", Version: "2.0.0", Source: "offline", ContentSHA256: pkgB2.ContentSHA256},
+		},
+	}, ResolveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := m.CommitPlan(ctx, 1, "atomic-fail"); err == nil {
+		t.Fatal("expected multi-package commit with invalid pkg_b to fail")
+	}
+
+	// Both pkg_a and pkg_b must remain at v1.0.0 in DB and on disk.
+	var verA, gotPathA string
+	if err := m.db.QueryRowContext(ctx, `SELECT version, wpkg_path FROM installed_plugins WHERE id = 'pkg_a'`).Scan(&verA, &gotPathA); err != nil {
+		t.Fatal(err)
+	}
+	if verA != "1.0.0" || gotPathA != pathA1 {
+		t.Fatalf("pkg_a mutated after failed multi-package commit: ver=%q path=%q want 1.0.0 / %q", verA, gotPathA, pathA1)
+	}
+	entriesA, err := os.ReadDir(filepath.Join(dir, "plugins", "pkg_a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entriesA) != 1 {
+		t.Fatalf("expected only old version dir for pkg_a after rollback, got %v", entriesA)
+	}
+
+	// Simulate crash before DB commit (orphan v-orphan dir) and legacy .new/.old dirs.
+	orphanDir := filepath.Join(dir, "plugins", "pkg_a", "v-orphan")
+	legacyNew := filepath.Join(dir, "plugins", "pkg_a.new")
+	for _, p := range []string{orphanDir, legacyNew} {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = m.UnloadWASM(ctx, "pkg_a")
+	_ = m.UnloadWASM(ctx, "pkg_b")
+	m.LoadInstalledWASM(ctx)
+
+	if _, err := os.Stat(orphanDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("expected orphan v-orphan dir to be removed on startup")
+	}
+	if _, err := os.Stat(legacyNew); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("expected legacy .new dir to be removed on startup")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "plugins", pathA1)); err != nil {
+		t.Fatalf("expected active pkg_a v1.0.0 file to stay intact: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "plugins", pathB1)); err != nil {
+		t.Fatalf("expected active pkg_b v1.0.0 file to stay intact: %v", err)
 	}
 }
 
