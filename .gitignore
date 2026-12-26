@@ -10,6 +10,8 @@ web/admin/dist/
 .env
 
 admin/node_modules/
+admin/test-results/
+admin/playwright-report/
 internal/admin/dist/*
 !internal/admin/dist/.gitkeep
 
