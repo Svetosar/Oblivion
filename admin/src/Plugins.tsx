@@ -23,6 +23,12 @@ const CAP_RU: Record<string, string> = {
   identity: "Идентификация",
 };
 
+const BUILTIN_DESCRIPTION: Record<string, string> = {
+  auth: "Пользователи, сеансы, роли и защита входа.",
+  content: "Материалы и страницы в Markdown с встроенной темой сайта.",
+  media: "Загрузка изображений с удалением метаданных.",
+};
+
 export function PluginsPage() {
   const toast = useToast();
   const [items, setItems] = useState<PluginInfo[] | null>(null);
@@ -253,6 +259,12 @@ export function PluginsPage() {
           <details><summary>Информация для оператора</summary>
             Используйте <code style={{ overflowWrap: "anywhere" }}>/oblivion plugin install</code> или включите{" "}
             <code style={{ overflowWrap: "anywhere" }}>OBLIVION_PLUGIN_INSTALL_FROM_ADMIN=true</code>.
+            <button type="button" className="sm" onClick={() => {
+              void navigator.clipboard.writeText("OBLIVION_PLUGIN_INSTALL_FROM_ADMIN=true").then(
+                () => toast({ kind: "success", text: "Настройка скопирована" }),
+                () => toast({ kind: "error", text: "Не удалось скопировать настройку" }),
+              );
+            }}>Скопировать настройку</button>
           </details>
         </div>
       ) : (
@@ -407,7 +419,7 @@ export function PluginsPage() {
                   )}
                   {p.description && (
                     <p className="muted" style={{ margin: "6px 0 8px", fontSize: "var(--text-sm)" }}>
-                      {p.description}
+                      {BUILTIN_DESCRIPTION[p.id] ?? p.description}
                     </p>
                   )}
                   {p.capabilities.length > 0 && (

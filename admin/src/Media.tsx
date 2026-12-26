@@ -42,12 +42,13 @@ export function MediaPage({ me }: { me: Me }) {
     setErr("");
     const list = Array.from(files);
     let done = 0;
+    const uploaded: MediaItem[] = [];
     const errs: string[] = [];
     for (const f of list) {
       const fd = new FormData();
       fd.append("file", f);
       try {
-        await api("POST", "/media/items", fd);
+        uploaded.push(await api<MediaItem>("POST", "/media/items", fd));
         done++;
       } catch (e) {
         errs.push(`${f.name}: ${errMsg(e)}`);
@@ -56,7 +57,7 @@ export function MediaPage({ me }: { me: Me }) {
     if (errs.length) setErr(`Загружено ${done} из ${list.length}:\n${errs.join("\n")}`);
     if (done) toast({ kind: "success", text: `Загружено файлов: ${done}. Данные о съёмке удалены.` });
     setBusy(false);
-    load();
+    if (uploaded.length) setItems((cur) => cur ? mergeById(uploaded.reverse(), cur) : cur);
   };
 
   const remove = async (m: MediaItem) => {
@@ -71,7 +72,7 @@ export function MediaPage({ me }: { me: Me }) {
     try {
       await api("DELETE", `/media/items/${m.id}`);
       toast({ kind: "success", text: "Файл удалён" });
-      load();
+      setItems((cur) => cur?.filter((item) => item.id !== m.id) ?? null);
     } catch (e) {
       toast({ kind: "error", text: errMsg(e) });
     }

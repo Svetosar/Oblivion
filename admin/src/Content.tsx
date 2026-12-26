@@ -301,6 +301,7 @@ export function ContentEditor({ me, idOrNew, query, onKind, mediaActive = true }
   const [saving, setSaving] = useState(false);
   const version = useRef(0); // the version of the item that was loaded or last saved
   const [stale, setStale] = useState(false); // the server holds a newer version than ours
+  const [conflict, setConflict] = useState<Item | null>(null);
   const busy = useRef(false); // set at once, unlike state: blocks a second submit
   const toast = useToast();
   const confirm = useConfirm();
@@ -440,21 +441,29 @@ export function ContentEditor({ me, idOrNew, query, onKind, mediaActive = true }
       );
     } catch (e) {
       // 412: someone saved this item after we opened it. Our text stays in the editor.
-      setStale(e instanceof ApiError && e.status === 412);
+      const isConflict = e instanceof ApiError && e.status === 412;
+      setStale(isConflict);
+      setConflict(null);
+      if (isConflict) {
+        try {
+          setConflict(await api<Item>("GET", `/content/items/${idOrNew}`));
+        } catch (loadError) {
+          setErr(errMsg(loadError));
+          busy.current = false;
+          setSaving(false);
+          return;
+        }
+      }
       setErr(errMsg(e));
     }
     busy.current = false;
     setSaving(false);
   };
 
-  // Save anyway: adopt the server's current version, then save our text over it.
+  // Only replace the version that was shown in the comparison.
   const overwrite = async () => {
-    try {
-      version.current = (await api<Item>("GET", `/content/items/${idOrNew}`)).version;
-    } catch (e) {
-      setErr(errMsg(e));
-      return;
-    }
+    if (!conflict) return;
+    version.current = conflict.version;
     await save();
   };
 
@@ -545,8 +554,29 @@ export function ContentEditor({ me, idOrNew, query, onKind, mediaActive = true }
         <div className="warn" role="alert" style={{ flexDirection: "column" }}>
           <div style={{ fontWeight: 600 }}>Материал уже изменили, пока вы его правили</div>
           <div>Ваш текст остался в редакторе. Выберите, какую версию оставить.</div>
+          {conflict && <div style={{ maxWidth: "100%", overflowWrap: "anywhere" }}>
+            {([
+              ["Заголовок", title, conflict.title], ["Адрес", slug, conflict.slug],
+              ["Текст", body, conflict.body_md ?? ""], ["Статус", status, conflict.status],
+              ["Подпись", byline, conflict.byline], ["Рубрика", String(rubricId ?? ""), String(conflict.rubric_id ?? "")],
+              ["Подзаголовок", dek, conflict.dek ?? ""], ["Обложка", coverMedia, conflict.cover_media ?? ""],
+              ["Подпись обложки", coverCaption, conflict.cover_caption ?? ""], ["Размещение", String(placement), String(conflict.placement)],
+            ] as [string, string, string][]).filter(([, local, remote]) => local !== remote).map(([label, local, remote]) => (
+              <details key={label} open>
+                <summary>{label}</summary>
+                <strong>Ваша версия</strong><pre style={{ whiteSpace: "pre-wrap" }}>{local || "(пусто)"}</pre>
+                <strong>Сохранённая версия</strong><pre style={{ whiteSpace: "pre-wrap" }}>{remote || "(пусто)"}</pre>
+              </details>
+            ))}
+            <button type="button" className="sm" onClick={() => {
+              void navigator.clipboard.writeText(body).then(
+                () => toast({ kind: "success", text: "Текст скопирован" }),
+                () => toast({ kind: "error", text: "Не удалось скопировать текст" }),
+              );
+            }}>Скопировать мой текст</button>
+          </div>}
           <div className="row" style={{ margin: 0, justifyContent: "flex-start" }}>
-            <button type="button" className="primary sm" onClick={() => void overwrite()}>
+            <button type="button" className="primary sm" disabled={!conflict || saving} onClick={() => void overwrite()}>
               Сохранить мой текст поверх
             </button>
             {/* Reloading asks first, because the text in this editor would be lost. */}
